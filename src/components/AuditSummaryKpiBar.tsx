@@ -1,0 +1,267 @@
+import {
+  AlertTriangle,
+  BarChart3,
+  Bot,
+  CopyCheck,
+  Download,
+  FileText,
+  Pause,
+  Play,
+  Ruler,
+  ShieldAlert,
+  SpellCheck,
+  Users,
+} from 'lucide-react';
+import type {
+  AuditCheckpointState,
+  AuditKpiSummary,
+  QualityStatsReport,
+  StudentFilterKey,
+} from '../types/neisAudit';
+import type { BatchAuditProgress } from '../services/gemini/auditBatchQueue';
+import type { QueueStatus } from '../hooks/useAiAuditQueue';
+
+interface AuditSummaryKpiBarProps {
+  kpi: AuditKpiSummary;
+  activeFilter: StudentFilterKey;
+  onSelectFilter: (filter: StudentFilterKey) => void;
+  offlineOnly: boolean;
+  hasApiKey: boolean;
+  queueStatus: QueueStatus;
+  progress: BatchAuditProgress | null;
+  aiErrorMessage: string | null;
+  savedCheckpoint: AuditCheckpointState | null;
+  qualityStats: QualityStatsReport | null;
+  onRunAiAudit: (resume: boolean) => void;
+  onPauseAiAudit: () => void;
+  onOpenQualityStats: () => void;
+  onExportCsv: () => void;
+  onExportHwpx: () => void;
+  isExportingHwpx: boolean;
+}
+
+export function AuditSummaryKpiBar({
+  kpi,
+  activeFilter,
+  onSelectFilter,
+  offlineOnly,
+  hasApiKey,
+  queueStatus,
+  progress,
+  aiErrorMessage,
+  savedCheckpoint,
+  qualityStats,
+  onRunAiAudit,
+  onPauseAiAudit,
+  onOpenQualityStats,
+  onExportCsv,
+  onExportHwpx,
+  isExportingHwpx,
+}: AuditSummaryKpiBarProps) {
+  const canResume =
+    (queueStatus === 'paused' || Boolean(savedCheckpoint)) &&
+    queueStatus !== 'running' &&
+    !offlineOnly &&
+    hasApiKey;
+
+  const progressPct =
+    progress && progress.totalStudents > 0
+      ? Math.min(100, Math.round((progress.processedStudents / progress.totalStudents) * 100))
+      : 0;
+
+  return (
+    <section
+      aria-label="감사 요약 지표 및 작업 도구"
+      className="border-b border-[#DCE2EC] bg-[#F8FAFC] px-4 py-3 sm:px-6"
+    >
+      <div className="mx-auto max-w-[1520px] space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* 5대 KPI 메트릭 스트립 (클릭 시 좌측 필터 즉시連動) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <KpiChip
+              icon={<Users className="h-3.5 w-3.5 text-[#1E3A5F]" />}
+              label="총 점검"
+              value={`${kpi.totalStudents}명`}
+              subValue={`완료 ${kpi.resolvedCount}`}
+              active={activeFilter === 'ALL'}
+              tone="neutral"
+              onClick={() => onSelectFilter('ALL')}
+            />
+            <KpiChip
+              icon={<ShieldAlert className="h-3.5 w-3.5 text-[#DC2626]" />}
+              label="기재금지·문맥"
+              value={`${kpi.forbiddenCount + kpi.contextIssueCount}건`}
+              subValue={
+                kpi.contextIssueCount > 0 ? `로컬 ${kpi.forbiddenCount} · AI ${kpi.contextIssueCount}` : undefined
+              }
+              active={activeFilter === 'CRITICAL'}
+              tone={kpi.forbiddenCount + kpi.contextIssueCount > 0 ? 'danger' : 'ok'}
+              onClick={() => onSelectFilter('CRITICAL')}
+            />
+            <KpiChip
+              icon={<Ruler className="h-3.5 w-3.5 text-[#D97706]" />}
+              label="바이트초과"
+              value={`${kpi.overByteCount}명`}
+              active={activeFilter === 'OVER_BYTE'}
+              tone={kpi.overByteCount > 0 ? 'warning' : 'ok'}
+              onClick={() => onSelectFilter('OVER_BYTE')}
+            />
+            <KpiChip
+              icon={<CopyCheck className="h-3.5 w-3.5 text-[#4F46E5]" />}
+              label="중복의심"
+              value={`${kpi.similarityPairCount}쌍`}
+              active={activeFilter === 'SIMILARITY'}
+              tone={kpi.similarityPairCount > 0 ? 'indigo' : 'ok'}
+              onClick={() => onSelectFilter('SIMILARITY')}
+            />
+            <KpiChip
+              icon={<SpellCheck className="h-3.5 w-3.5 text-[#7C3AED]" />}
+              label="어미·형식"
+              value={`${kpi.endingAndFormatCount}건`}
+              active={activeFilter === 'FORMAT_ENDING'}
+              tone={kpi.endingAndFormatCount > 0 ? 'warning' : 'ok'}
+              onClick={() => onSelectFilter('FORMAT_ENDING')}
+            />
+          </div>
+
+          {/* 우측 실행 및 내보내기 액션 */}
+          <div className="flex flex-wrap items-center gap-2">
+            {!offlineOnly && (
+              <>
+                {queueStatus === 'running' ? (
+                  <button
+                    type="button"
+                    onClick={onPauseAiAudit}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B] bg-[#FEF3C7] px-3 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-[#FDE68A] transition-colors"
+                  >
+                    <Pause className="h-3.5 w-3.5" />
+                    배치 일시정지
+                  </button>
+                ) : (
+                  <>
+                    {canResume && (
+                      <button
+                        type="button"
+                        onClick={() => onRunAiAudit(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#EEF2F7] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#E2E8F0] transition-colors"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        체크포인트 이어하기
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onRunAiAudit(false)}
+                      disabled={!hasApiKey || kpi.totalStudents === 0}
+                      title={!hasApiKey ? '상단에서 API 키를 입력하세요' : 'Stage 1~3 AI 문맥 감사 시작'}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-45 transition-colors"
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                      AI 문맥 정밀 감사
+                    </button>
+                  </>
+                )}
+
+                {qualityStats && (
+                  <button
+                    type="button"
+                    onClick={onOpenQualityStats}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F1F5F9] transition-colors"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    AI 통계 검산
+                  </button>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={onExportCsv}
+              disabled={kpi.totalStudents === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
+            >
+              <Download className="h-3.5 w-3.5 text-[#047857]" />
+              NEIS CSV
+            </button>
+
+            <button
+              type="button"
+              onClick={onExportHwpx}
+              disabled={kpi.totalStudents === 0 || isExportingHwpx}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EFF6FF] disabled:opacity-45 transition-colors"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              {isExportingHwpx ? '생성 중...' : '자체점검 결과서 .hwpx'}
+            </button>
+          </div>
+        </div>
+
+        {/* AI Batch Progress Bar */}
+        {queueStatus === 'running' && progress && (
+          <div className="rounded-xl border border-[#BFDBFE] bg-white px-3.5 py-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#1E3A5F]">{progress.statusMessage}</span>
+              <span className="font-mono font-bold text-[#0F172A] tabular-nums">
+                배치 {progress.completedBatches}/{progress.totalBatches} ({progressPct}%)
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+              <div
+                className="h-full rounded-full bg-[#1E3A5F] transition-[width] duration-300"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {aiErrorMessage && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-xs font-medium text-[#B91C1C]"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{aiErrorMessage}</span>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+interface KpiChipProps {
+  icon: React.ReactNode;
+  label: string;
+  value: string;
+  subValue?: string;
+  active: boolean;
+  tone: 'neutral' | 'danger' | 'warning' | 'indigo' | 'ok';
+  onClick: () => void;
+}
+
+function KpiChip({ icon, label, value, subValue, active, tone, onClick }: KpiChipProps) {
+  const toneStyles: Record<KpiChipProps['tone'], string> = {
+    neutral: 'border-[#DCE2EC] bg-white text-[#0F172A]',
+    danger: 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]',
+    warning: 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]',
+    indigo: 'border-[#C7D2FE] bg-[#EEF2FF] text-[#3730A3]',
+    ok: 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]',
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+        toneStyles[tone]
+      } ${active ? 'ring-2 ring-[#1E3A5F] ring-offset-1' : 'hover:opacity-90'}`}
+    >
+      {icon}
+      <span className="text-[11px] font-medium opacity-85">{label}</span>
+      <span className="text-xs font-bold tabular-nums">{value}</span>
+      {subValue && (
+        <span className="hidden xl:inline text-[10px] opacity-75 tabular-nums">({subValue})</span>
+      )}
+    </button>
+  );
+}

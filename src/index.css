@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans: "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+
+  --surface-canvas: #F6F7F9;
+  --surface-paper: #FFFFFF;
+  --surface-muted: #EEF1F6;
+  --ink-primary: #0F172A;
+  --ink-secondary: #475569;
+  --ink-tertiary: #64748B;
+  --border-hairline: #DCE2EC;
+  --accent-navy: #1E3A5F;
+  --accent-navy-hover: #162C49;
+}
+
+html,
+body {
+  font-family: var(--font-sans);
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  caret-color: var(--accent-navy);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Focus rings themed from palette */
+:focus-visible {
+  outline: 2px solid var(--accent-navy);
+  outline-offset: 2px;
+}
+
+/* Custom subtle scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #CBD5E1 transparent;
+}
+
+/* Native <dialog> modal scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: 16px;
+  background-color: var(--surface-paper);
+  color: var(--ink-primary);
+  max-width: min(1120px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  width: 100%;
+  box-shadow: 0 24px 60px -12px rgba(15, 23, 42, 0.28);
+}
+
+dialog::backdrop {
+  background-color: rgba(15, 23, 42, 0.48);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Performance containment for large 150-row student audit lists (Modern Web Guidance) */
+.student-row-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 74px;
+}
+
+@supports not (content-visibility: auto) {
+  .student-row-deferred {
+    contain: layout style paint;
+  }
+}
+
+/* Diff highlight tokens */
+.diff-del {
+  background-color: #FEE2E2;
+  color: #991B1B;
+  text-decoration: line-through;
+  text-decoration-color: #DC2626;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.diff-ins {
+  background-color: #DCFCE7;
+  color: #166534;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.mark-forbidden {
+  background-color: #FEE2E2;
+  color: #991B1B;
+  border-bottom: 2px solid #DC2626;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.mark-ending {
+  background-color: #FEF3C7;
+  color: #92400E;
+  border-bottom: 2px solid #D97706;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.mark-special {
+  background-color: #EDE9FE;
+  color: #5B21B6;
+  border-bottom: 2px solid #7C3AED;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.mark-similarity {
+  background-color: #FEF08A;
+  color: #713F12;
+  border-radius: 3px;
+  padding: 0 2px;
+}
