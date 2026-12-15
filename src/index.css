@@ -124,3 +124,36 @@ dialog[open] {
   border-radius: 3px;
   padding: 0 2px;
 }
+
+.mark-typo {
+  background-color: #E0F2FE;
+  color: #075985;
+  border-bottom: 2px dotted #0284C7;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+/* A4 Print-only report layout (PDF 저장용) */
+.print-only-report {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 15mm 16mm;
+  }
+
+  body {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-report {
+    display: block !important;
+  }
+}

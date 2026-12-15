@@ -1,28 +1,36 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   Bot,
   Check,
   CheckCircle2,
   ClipboardCheck,
   ClipboardCopy,
   CopyCheck,
+  MessageSquareText,
+  Redo2,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   SpellCheck,
+  Undo2,
   Wand2,
   X,
 } from 'lucide-react';
 import { AI_CATEGORY_LABELS } from '../constants/forbiddenDictionary';
 import type {
   AiAuditFinding,
+  DismissedFinding,
   LocalAuditFlags,
   LocalRosterMap,
+  PeerReviewComment,
   RewriteSuggestion,
   SimilarityPair,
   StudentRecordRow,
 } from '../types/neisAudit';
+import { makeFindingKey } from '../services/local/forbiddenRuleEngine';
 import { formatStudentDisplayLabel } from '../services/local/localAnonymizer';
 import { computeWordDiff } from '../services/local/textDiff';
 
@@ -34,14 +42,31 @@ interface DiffEditorPaneProps {
   localFlags?: LocalAuditFlags;
   aiFindings: AiAuditFinding[];
   similarityPairs: SimilarityPair[];
+  dismissedKeySet: Set<string>;
+  dismissedFindings: DismissedFinding[];
+  peerComment?: PeerReviewComment;
   rewriteSuggestion?: RewriteSuggestion;
   isRewriting: boolean;
   rewriteError: string | null;
   offlineOnly: boolean;
   hasApiKey: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onChangeText: (anonId: string, nextText: string) => void;
   onResetToOriginal: (anonId: string) => void;
   onToggleResolved: (anonId: string) => void;
+  onCopyAndNext: (anonId: string) => void;
+  onDismissFinding: (
+    findingKey: string,
+    anonId: string,
+    categoryLabel: string,
+    matchedText: string,
+    reason: string
+  ) => void;
+  onRestoreDismissedFinding: (findingKey: string) => void;
+  onUpdatePeerComment: (anonId: string, note: string, approved: boolean) => void;
   onRequestAiRewrite: (anonId: string) => void;
   onRequestLocalFix: (anonId: string) => void;
   onApplyRewrite: (anonId: string, suggestedText: string) => void;
@@ -52,7 +77,7 @@ interface DiffEditorPaneProps {
 interface HighlightSpan {
   start: number;
   end: number;
-  kind: 'forbidden' | 'ending' | 'special';
+  kind: 'forbidden' | 'ending' | 'special' | 'typo';
   tooltip: string;
 }
 
@@ -64,14 +89,25 @@ export function DiffEditorPane({
   localFlags,
   aiFindings,
   similarityPairs,
+  dismissedKeySet,
+  dismissedFindings,
+  peerComment,
   rewriteSuggestion,
   isRewriting,
   rewriteError,
   offlineOnly,
   hasApiKey,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   onChangeText,
   onResetToOriginal,
   onToggleResolved,
+  onCopyAndNext,
+  onDismissFinding,
+  onRestoreDismissedFinding,
+  onUpdatePeerComment,
   onRequestAiRewrite,
   onRequestLocalFix,
   onApplyRewrite,
@@ -86,6 +122,8 @@ export function DiffEditorPane({
     const spans: HighlightSpan[] = [];
 
     for (const m of localFlags?.regexMatches ?? []) {
+      const key = makeFindingKey(record.anonId, 'REGEX', m.matchedText);
+      if (dismissedKeySet.has(key)) continue;
       spans.push({
         start: m.start,
         end: m.end,
@@ -101,6 +139,16 @@ export function DiffEditorPane({
         tooltip: s.reason,
       });
     }
+    for (const t of localFlags?.typoIssues ?? []) {
+      const key = makeFindingKey(record.anonId, 'TYPO', t.matchedText);
+      if (dismissedKeySet.has(key)) continue;
+      spans.push({
+        start: t.start,
+        end: t.end,
+        kind: 'typo',
+        tooltip: `[오타] "${t.matchedText}" → "${t.suggestion}" (${t.reason})`,
+      });
+    }
     for (const e of localFlags?.endingViolations ?? []) {
       const endingLen = Math.min(e.matchedEnding.length, e.end - e.start);
       spans.push({
@@ -111,8 +159,7 @@ export function DiffEditorPane({
       });
     }
 
-    // 우선순위: forbidden > special > ending, 비중첩 정렬
-    const priority = { forbidden: 3, special: 2, ending: 1 };
+    const priority = { forbidden: 4, special: 3, typo: 2, ending: 1 };
     spans.sort(
       (a, b) =>
         a.start - b.start || priority[b.kind] - priority[a.kind] || b.end - a.end
@@ -138,7 +185,9 @@ export function DiffEditorPane({
           ? 'mark-forbidden'
           : sp.kind === 'special'
             ? 'mark-special'
-            : 'mark-ending';
+            : sp.kind === 'typo'
+              ? 'mark-typo'
+              : 'mark-ending';
       parts.push(
         <mark key={`m-${idx}`} className={cls} title={sp.tooltip}>
           {text.slice(sp.start, sp.end)}
@@ -151,7 +200,7 @@ export function DiffEditorPane({
     }
 
     return parts;
-  }, [record, localFlags]);
+  }, [record, localFlags, dismissedKeySet]);
 
   const diffSegments = useMemo(() => {
     if (!record || !rewriteSuggestion) return [];
@@ -173,35 +222,57 @@ export function DiffEditorPane({
   const bytePct = Math.min(100, Math.round((currentBytes / Math.max(1, maxBytes)) * 100));
   const isModified = record.editedText !== record.originalText;
 
+  const studentDismissed = dismissedFindings.filter((d) => d.anonId === record.anonId);
+
   const handleCopyText = async () => {
     try {
       await navigator.clipboard.writeText(record.editedText);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
     } catch {
-      // fallback
       const area = document.createElement('textarea');
       area.value = record.editedText;
       document.body.appendChild(area);
       area.select();
       document.execCommand('copy');
       document.body.removeChild(area);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleQuickReplaceTypo = (matchedText: string, suggestion: string) => {
+    const cleanSuggestion = suggestion.split('/')[0].trim();
+    const next = record.editedText.replace(matchedText, cleanSuggestion);
+    if (next !== record.editedText) {
+      onChangeText(record.anonId, next);
     }
   };
 
+  const activeRegexMatches = (localFlags?.regexMatches ?? []).filter(
+    (m) => !dismissedKeySet.has(makeFindingKey(record.anonId, 'REGEX', m.matchedText))
+  );
+  const activeAiFindings = aiFindings.filter(
+    (f) => !dismissedKeySet.has(makeFindingKey(record.anonId, 'AI', f.quote))
+  );
+  const activeTypoIssues = (localFlags?.typoIssues ?? []).filter(
+    (t) => !dismissedKeySet.has(makeFindingKey(record.anonId, 'TYPO', t.matchedText))
+  );
+  const activeQualityIssues = (localFlags?.qualityIssues ?? []).filter(
+    (q) => !dismissedKeySet.has(makeFindingKey(record.anonId, 'QUALITY', q.kind))
+  );
+
   const totalFindingsCount =
-    (localFlags?.regexMatches.length ?? 0) +
+    activeRegexMatches.length +
     (localFlags?.endingViolations.length ?? 0) +
     (localFlags?.specialCharIssues.length ?? 0) +
-    aiFindings.length +
+    activeTypoIssues.length +
+    activeQualityIssues.length +
+    activeAiFindings.length +
     (overBytes > 0 ? 1 : 0) +
     similarityPairs.length;
 
   return (
     <main className="flex-1 overflow-y-auto bg-[#F6F7F9] p-4 sm:p-6 lg:h-[calc(100vh-190px)] lg:min-h-[560px]">
-      <div className="mx-auto max-w-[920px] space-y-4">
+      <div className="mx-auto max-w-[940px] space-y-4">
         {/* Top Student Header & Quick Actions */}
         <div className="rounded-2xl border border-[#DCE2EC] bg-white p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -223,16 +294,16 @@ export function DiffEditorPane({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleCopyText}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] transition-colors tabular-nums"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] transition-colors tabular-nums"
               >
                 {copied ? (
                   <>
                     <ClipboardCheck className="h-3.5 w-3.5 text-[#059669]" />
-                    복사 완료
+                    복사됨
                   </>
                 ) : (
                   <>
@@ -240,6 +311,37 @@ export function DiffEditorPane({
                     수정본 복사 ({currentBytes.toLocaleString()} / {maxBytes.toLocaleString()} B)
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onCopyAndNext(record.anonId)}
+                title="현재 본문을 복사하고 즉시 다음 학생으로 이동 (단축키 Alt+C)"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#1E3A5F] bg-[#EEF2F7] px-2.5 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#E2E8F0] transition-colors"
+              >
+                복사 후 다음
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onUndo}
+                disabled={!canUndo}
+                title="실행 취소 (Undo)"
+                aria-label="실행 취소"
+                className="rounded-lg border border-[#DCE2EC] bg-white p-1.5 text-[#475569] hover:text-[#0F172A] disabled:opacity-35"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onRedo}
+                disabled={!canRedo}
+                title="다시 실행 (Redo)"
+                aria-label="다시 실행"
+                className="rounded-lg border border-[#DCE2EC] bg-white p-1.5 text-[#475569] hover:text-[#0F172A] disabled:opacity-35"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
               </button>
 
               {isModified && (
@@ -256,14 +358,14 @@ export function DiffEditorPane({
               <button
                 type="button"
                 onClick={() => onToggleResolved(record.anonId)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                   record.resolved
                     ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
                     : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
                 }`}
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                {record.resolved ? '점검 완료됨' : '점검 완료 표시'}
+                {record.resolved ? '점검 완료됨' : '점검 완료'}
               </button>
             </div>
           </div>
@@ -300,7 +402,7 @@ export function DiffEditorPane({
             </div>
           </div>
 
-          {/* Similarity Alert Badges (jump to side-by-side modal) */}
+          {/* Similarity Alert Badges */}
           {similarityPairs.length > 0 && (
             <div className="mt-3.5 flex flex-wrap items-center gap-2 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] px-3.5 py-2.5">
               <CopyCheck className="h-4 w-4 shrink-0 text-[#3730A3]" />
@@ -327,11 +429,11 @@ export function DiffEditorPane({
 
           {/* Highlighted Audit Overlay Preview */}
           <div className="mt-4">
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <span className="text-xs font-semibold text-[#334155]">
-                1차 위반·어미 실시간 하이라이트 미리보기
+                1차 위반·오타·어미 실시간 하이라이트 미리보기
               </span>
-              <div className="flex items-center gap-3 text-[11px] text-[#475569]">
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#475569]">
                 <span className="inline-flex items-center gap-1">
                   <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#FEE2E2] border border-[#DC2626]" />
                   금지어
@@ -339,6 +441,10 @@ export function DiffEditorPane({
                 <span className="inline-flex items-center gap-1">
                   <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#FEF3C7] border border-[#D97706]" />
                   어미 오류
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#E0F2FE] border border-[#0284C7]" />
+                  단골 오타
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#EDE9FE] border border-[#7C3AED]" />
@@ -353,9 +459,12 @@ export function DiffEditorPane({
 
           {/* Live Textarea Editor */}
           <div className="mt-4">
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <label htmlFor="neis-draft-editor" className="text-xs font-semibold text-[#0F172A]">
-                생기부 초안 직접 수정 (입력 즉시 NEIS 바이트·금지어·유사도 재계산)
+                생기부 초안 직접 수정
+                <span className="ml-2 font-normal text-[11px] text-[#64748B]">
+                  단축키: Alt+↑/↓ 학생 이동 · Alt+Enter 완료 후 다음 · Alt+C 복사 후 다음
+                </span>
               </label>
               <div className="flex items-center gap-2">
                 <button
@@ -472,7 +581,7 @@ export function DiffEditorPane({
           </section>
         )}
 
-        {/* Findings List (Layer 1 Local + Layer 2 AI Context) */}
+        {/* Findings List (Layer 1 Local + Layer 2 AI Context + Allowlist) */}
         <section
           aria-label="지적 사항 상세 목록"
           className="rounded-2xl border border-[#DCE2EC] bg-white p-4 sm:p-5"
@@ -482,14 +591,14 @@ export function DiffEditorPane({
               지적 사항 상세 ({totalFindingsCount}건)
             </h3>
             <span className="text-xs text-[#475569]">
-              Layer 1(로컬 결정론) · Layer 2(Gemini 문맥 감사) 통합 표시
+              Layer 1(로컬·오타·품질) · Layer 2(Gemini 문맥) 통합 표시
             </span>
           </div>
 
           {totalFindingsCount === 0 ? (
             <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] p-4 text-xs font-medium text-[#065F46]">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
-              현재 탐지된 기재 금지어, 바이트 초과, 어미·형식 오류 또는 문맥 위반 사항이 없습니다.
+              현재 활성화된 기재 금지어, 바이트 초과, 오타·어미 오류 또는 문맥 위반 사항이 없습니다.
             </div>
           ) : (
             <div className="mt-3.5 space-y-2.5">
@@ -514,27 +623,66 @@ export function DiffEditorPane({
               )}
 
               {/* Layer 1 Forbidden Regex Matches */}
-              {(localFlags?.regexMatches ?? []).map((m) => (
-                <div key={m.id} className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-3.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-[#1E3A5F] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      Layer 1 로컬
-                    </span>
-                    <span className="inline-flex items-center gap-1 rounded bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      <ShieldAlert className="h-3 w-3" />
-                      {m.categoryLabel}
-                    </span>
-                    <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-bold text-[#991B1B] border border-[#FECACA]">
-                      &ldquo;{m.matchedText}&rdquo;
-                    </code>
+              {activeRegexMatches.map((m) => {
+                const fKey = makeFindingKey(record.anonId, 'REGEX', m.matchedText);
+                const isWarn = m.severity === 'WARNING';
+                return (
+                  <div
+                    key={m.id}
+                    className={`rounded-xl border p-3.5 ${
+                      isWarn
+                        ? 'border-[#FDE68A] bg-[#FFFBEB]'
+                        : 'border-[#FECACA] bg-[#FEF2F2]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-[#1E3A5F] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          Layer 1 로컬
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold text-white ${
+                            isWarn ? 'bg-[#D97706]' : 'bg-[#DC2626]'
+                          }`}
+                        >
+                          <ShieldAlert className="h-3 w-3" />
+                          {m.categoryLabel}
+                          {isWarn ? ' (교내·도구 확인)' : ''}
+                        </span>
+                        <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-bold text-[#0F172A] border border-black/10">
+                          &ldquo;{m.matchedText}&rdquo;
+                        </code>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDismissFinding(
+                            fKey,
+                            record.anonId,
+                            m.categoryLabel,
+                            m.matchedText,
+                            isWarn
+                              ? '교내 공식 행사 또는 일반 수업 도구명으로 확인 후 예외 승인'
+                              : '교사 확인 후 기재 가능 문맥으로 예외 승인'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+                      >
+                        <ShieldCheck className="h-3 w-3 text-[#047857]" />
+                        예외 승인
+                      </button>
+                    </div>
+                    <p className={`mt-1.5 text-xs ${isWarn ? 'text-[#78350F]' : 'text-[#7F1D1D]'}`}>
+                      {m.reason}
+                    </p>
+                    <p className="mt-1 text-[11px] opacity-80">{m.policyReference}</p>
                   </div>
-                  <p className="mt-1.5 text-xs text-[#7F1D1D]">{m.reason}</p>
-                  <p className="mt-1 text-[11px] text-[#991B1B]/80">{m.policyReference}</p>
-                </div>
-              ))}
+                );
+              })}
 
               {/* Layer 2 AI Context Findings */}
-              {aiFindings.map((f) => {
+              {activeAiFindings.map((f) => {
+                const fKey = makeFindingKey(record.anonId, 'AI', f.quote);
                 const isCrit = f.severity === 'CRITICAL';
                 const cardStyle = isCrit
                   ? 'border-[#FECACA] bg-[#FEF2F2] text-[#7F1D1D]'
@@ -543,20 +691,115 @@ export function DiffEditorPane({
                     : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#334155]';
                 return (
                   <div key={f.id} className={`rounded-xl border p-3.5 ${cardStyle}`}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 rounded bg-[#0F766E] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                        <Bot className="h-3 w-3" />
-                        Layer 2 AI 문맥
-                      </span>
-                      <span className="rounded bg-white/90 px-2 py-0.5 text-[10px] font-bold text-[#0F172A] border border-black/10">
-                        {AI_CATEGORY_LABELS[f.category] ?? f.category} ({f.severity})
-                      </span>
-                      <span className="font-mono text-xs font-semibold">
-                        &ldquo;{f.quote}&rdquo;
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 rounded bg-[#0F766E] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          <Bot className="h-3 w-3" />
+                          Layer 2 AI 문맥
+                        </span>
+                        <span className="rounded bg-white/90 px-2 py-0.5 text-[10px] font-bold text-[#0F172A] border border-black/10">
+                          {AI_CATEGORY_LABELS[f.category] ?? f.category} ({f.severity})
+                        </span>
+                        <span className="font-mono text-xs font-semibold">
+                          &ldquo;{f.quote}&rdquo;
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDismissFinding(
+                            fKey,
+                            record.anonId,
+                            AI_CATEGORY_LABELS[f.category] ?? f.category,
+                            f.quote,
+                            '교사 검토 후 문맥상 이상 없음으로 예외 승인'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+                      >
+                        <ShieldCheck className="h-3 w-3 text-[#047857]" />
+                        예외 승인
+                      </button>
                     </div>
                     <p className="mt-1.5 text-xs">{f.reason}</p>
                     <p className="mt-1 text-[11px] opacity-80">{f.policyReference}</p>
+                  </div>
+                );
+              })}
+
+              {/* Layer 1 Typo Issues */}
+              {activeTypoIssues.map((t) => {
+                const fKey = makeFindingKey(record.anonId, 'TYPO', t.matchedText);
+                return (
+                  <div key={t.id} className="rounded-xl border border-[#BAE6FD] bg-[#F0F9FF] p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-[#0284C7] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          맞춤법·오타
+                        </span>
+                        <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-bold text-[#075985] border border-[#BAE6FD]">
+                          {t.matchedText} → {t.suggestion}
+                        </code>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleQuickReplaceTypo(t.matchedText, t.suggestion)}
+                          className="rounded-md bg-[#0284C7] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#0369A1]"
+                        >
+                          즉시 수정
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onDismissFinding(
+                              fKey,
+                              record.anonId,
+                              '맞춤법·오타',
+                              t.matchedText,
+                              '문맥상 의도된 표기로 예외 승인'
+                            )
+                          }
+                          className="rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#475569] hover:bg-[#F8FAFC]"
+                        >
+                          무시
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-1.5 text-xs text-[#0C4A6E]">{t.reason}</p>
+                  </div>
+                );
+              })}
+
+              {/* Layer 1 Quality Heuristics */}
+              {activeQualityIssues.map((q) => {
+                const fKey = makeFindingKey(record.anonId, 'QUALITY', q.kind);
+                return (
+                  <div key={q.id} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-[#334155] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          품질 진단
+                        </span>
+                        <span className="text-xs font-bold text-[#0F172A]">{q.title}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDismissFinding(
+                            fKey,
+                            record.anonId,
+                            '품질 진단',
+                            q.title,
+                            '학생 특성상 현재 분량·서술 유지'
+                          )
+                        }
+                        className="rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#475569] hover:bg-[#F1F5F9]"
+                      >
+                        확인 완료
+                      </button>
+                    </div>
+                    <p className="mt-1.5 text-xs text-[#334155]">{q.reason}</p>
                   </div>
                 );
               })}
@@ -600,6 +843,67 @@ export function DiffEditorPane({
               ))}
             </div>
           )}
+
+          {/* 예외 승인된 항목 복원 목록 */}
+          {studentDismissed.length > 0 && (
+            <div className="mt-4 border-t border-[#EEF1F6] pt-3">
+              <p className="text-[11px] font-semibold text-[#047857] mb-2">
+                예외 승인(오탐 무시)된 항목 ({studentDismissed.length}건 · 자체점검 결과서에 증빙 기록됨)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {studentDismissed.map((d) => (
+                  <span
+                    key={d.findingKey}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-1 text-[11px] text-[#065F46]"
+                  >
+                    <strong>{d.matchedText}</strong>
+                    <button
+                      type="button"
+                      onClick={() => onRestoreDismissedFinding(d.findingKey)}
+                      className="underline hover:text-[#0F172A]"
+                    >
+                      해제
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 교차점검(Peer Review) 메모 섹션 */}
+        <section
+          aria-label="교차점검 의견 메모"
+          className="rounded-2xl border border-[#DCE2EC] bg-white p-4 sm:p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="flex items-center gap-2">
+              <MessageSquareText className="h-4 w-4 text-[#1E3A5F]" />
+              <h3 className="text-xs font-bold text-[#0F172A]">
+                교차점검 의견 메모 (익명 패키지 · 자체점검 결과서 반영)
+              </h3>
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={peerComment?.approved ?? false}
+                onChange={(e) =>
+                  onUpdatePeerComment(record.anonId, peerComment?.note ?? '', e.target.checked)
+                }
+                className="rounded accent-[#047857]"
+              />
+              2차 교차확인 완료
+            </label>
+          </div>
+          <input
+            type="text"
+            value={peerComment?.note ?? ''}
+            onChange={(e) =>
+              onUpdatePeerComment(record.anonId, e.target.value, peerComment?.approved ?? false)
+            }
+            placeholder="동료 교사에게 전달할 보완 의견이나 확인 메모를 입력하세요 (실명 입력 금지)..."
+            className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white"
+          />
         </section>
       </div>
     </main>

@@ -23,6 +23,7 @@ export interface AuditConfig {
   maxBytes: number;
   subjectOrTitle: string;
   reviewerName: string;
+  peerReviewerName?: string;
 }
 
 export interface RosterEntry {
@@ -63,6 +64,7 @@ export interface RegexMatch {
   id: string;
   category: ForbiddenCategory;
   categoryLabel: string;
+  severity: 'CRITICAL' | 'WARNING';
   matchedText: string;
   start: number;
   end: number;
@@ -88,12 +90,30 @@ export interface SpecialCharIssue {
   reason: string;
 }
 
+export interface TypoIssue {
+  id: string;
+  matchedText: string;
+  suggestion: string;
+  start: number;
+  end: number;
+  reason: string;
+}
+
+export interface QualityHeuristicIssue {
+  id: string;
+  kind: 'UNDER_LENGTH' | 'ABSTRACT_OVERUSE' | 'REPETITIVE_ENDING';
+  title: string;
+  reason: string;
+}
+
 export interface LocalAuditFlags {
   byteInfo: ByteBreakdown;
   overByteAmount: number;
   regexMatches: RegexMatch[];
   endingViolations: EndingViolation[];
   specialCharIssues: SpecialCharIssue[];
+  typoIssues: TypoIssue[];
+  qualityIssues: QualityHeuristicIssue[];
 }
 
 export interface SentenceOverlap {
@@ -128,6 +148,55 @@ export interface AiAuditFinding {
   quote: string;
   reason: string;
   policyReference: string;
+}
+
+export interface DismissedFinding {
+  findingKey: string;
+  anonId: string;
+  categoryLabel: string;
+  matchedText: string;
+  reason: string;
+  dismissedAt: string;
+}
+
+export interface PeerReviewComment {
+  anonId: string;
+  note: string;
+  approved: boolean;
+  updatedAt: string;
+}
+
+export interface PeerReviewPackage {
+  schemaVersion: 'neis-audit-peer-v1';
+  exportedAt: string;
+  config: AuditConfig;
+  peerReviewerName: string;
+  records: Array<{
+    anonId: string;
+    index: number;
+    originalText: string;
+    editedText: string;
+    resolved: boolean;
+  }>;
+  dismissedFindings: DismissedFinding[];
+  aiFindingsByAnonId: Record<string, AiAuditFinding[]>;
+  peerCommentsByAnonId: Record<string, PeerReviewComment>;
+}
+
+export interface DraftAutoSaveSnapshot {
+  sessionId: string;
+  updatedAt: string;
+  sourceLabel: string;
+  config: AuditConfig;
+  records: Array<{
+    anonId: string;
+    index: number;
+    originalText: string;
+    editedText: string;
+    resolved: boolean;
+  }>;
+  dismissedFindings: DismissedFinding[];
+  peerCommentsByAnonId: Record<string, PeerReviewComment>;
 }
 
 export interface RewriteSuggestion {
@@ -200,6 +269,8 @@ export interface AuditKpiSummary {
   overByteCount: number;
   similarityPairCount: number;
   endingAndFormatCount: number;
+  typoAndQualityCount: number;
+  dismissedCount: number;
   resolvedCount: number;
   unresolvedIssueStudents: number;
 }
@@ -210,5 +281,30 @@ export type StudentFilterKey =
   | 'OVER_BYTE'
   | 'SIMILARITY'
   | 'FORMAT_ENDING'
+  | 'QUALITY_TYPO'
   | 'UNRESOLVED'
   | 'RESOLVED';
+
+export interface SheetMatrix {
+  name: string;
+  rows: string[][];
+}
+
+export interface TabularPreviewData {
+  fileName: string;
+  sourceKind: 'XLSX' | 'CSV' | 'TEXT';
+  detectedEncoding: 'UTF-8' | 'EUC-KR' | 'XLSX' | 'TEXT';
+  sheets: SheetMatrix[];
+}
+
+export interface ColumnMappingConfig {
+  sheetIndex: number;
+  hasHeaderRow: boolean;
+  headerRowIndex: number;
+  gradeCol: number;
+  classCol: number;
+  numberCol: number;
+  studentIdCol: number;
+  nameCol: number;
+  textCol: number;
+}

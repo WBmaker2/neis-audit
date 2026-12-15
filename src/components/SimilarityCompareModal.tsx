@@ -1,17 +1,28 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { CheckCircle2, CopyCheck, X } from 'lucide-react';
-import type { LocalRosterMap, SimilarityPair, StudentRecordRow } from '../types/neisAudit';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, CheckCircle2, CopyCheck, Sparkles, X } from 'lucide-react';
+import type {
+  AuditConfig,
+  LocalRosterMap,
+  RewriteSuggestion,
+  SimilarityPair,
+  StudentRecordRow,
+} from '../types/neisAudit';
 import { formatStudentDisplayLabel } from '../services/local/localAnonymizer';
 import { countNeisBytes } from '../services/local/neisByteCounter';
 import { compareTwoStudentTexts } from '../services/local/similarityMatrix';
+import { computeWordDiff } from '../services/local/textDiff';
+import { requestAiDifferentiationSuggestion } from '../services/gemini/rewriteService';
 
 interface SimilarityCompareModalProps {
   pair: SimilarityPair | null;
   recordA: StudentRecordRow | null;
   recordB: StudentRecordRow | null;
   rosterMap: LocalRosterMap;
+  config: AuditConfig;
   showRealNames: boolean;
   maxBytes: number;
+  offlineOnly: boolean;
+  apiKey: string;
   onChangeText: (anonId: string, nextText: string) => void;
   onClose: () => void;
 }
@@ -55,13 +66,20 @@ export function SimilarityCompareModal({
   recordA,
   recordB,
   rosterMap,
+  config,
   showRealNames,
   maxBytes,
+  offlineOnly,
+  apiKey,
   onChangeText,
   onClose,
 }: SimilarityCompareModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const pressedOutsideRef = useRef(false);
+
+  const [diffSuggestion, setDiffSuggestion] = useState<RewriteSuggestion | null>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const isOpen = Boolean(pair && recordA && recordB);
 
@@ -70,11 +88,13 @@ export function SimilarityCompareModal({
     if (!dialog) return;
 
     if (isOpen && !dialog.open) {
+      setDiffSuggestion(null);
+      setAiError(null);
       dialog.showModal();
     } else if (!isOpen && dialog.open) {
       dialog.close();
     }
-  }, [isOpen]);
+  }, [isOpen, pair?.id]);
 
   const liveComparison = useMemo(() => {
     if (!recordA || !recordB) return null;
@@ -94,6 +114,34 @@ export function SimilarityCompareModal({
     () => (recordB ? countNeisBytes(recordB.editedText, { maxBytes }) : null),
     [recordB, maxBytes]
   );
+
+  const wordDiffSegments = useMemo(() => {
+    if (!recordB || !diffSuggestion) return [];
+    return computeWordDiff(recordB.editedText, diffSuggestion.suggestedText);
+  }, [recordB, diffSuggestion]);
+
+  const handleRequestAiDifferentiate = async () => {
+    if (!recordA || !recordB || !liveComparison || !apiKey.trim()) return;
+    setIsGenerating(true);
+    setAiError(null);
+    try {
+      const suggestion = await requestAiDifferentiationSuggestion({
+        apiKey,
+        targetAnonId: recordB.anonId,
+        targetText: recordB.editedText,
+        referenceAnonId: recordA.anonId,
+        referenceText: recordA.editedText,
+        overlappingSentences: liveComparison.overlappingSentences.map((o) => o.sentenceB),
+        config,
+        rosterMap,
+      });
+      setDiffSuggestion(suggestion);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'AI 차별화 제안 생성에 실패했습니다.');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
 
   const isOutsideDialog = (e: React.PointerEvent<HTMLDialogElement>) => {
     const dialog = dialogRef.current;
@@ -150,7 +198,7 @@ export function SimilarityCompareModal({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             data-testid="modal-live-similarity"
             className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold tabular-nums border ${
@@ -162,6 +210,18 @@ export function SimilarityCompareModal({
             {!liveComparison.isFlagged && <CheckCircle2 className="h-3.5 w-3.5" />}
             실시간 유사도 {scorePct}% · 중복 문장 {liveComparison.overlappingSentences.length}건
           </span>
+
+          {!offlineOnly && apiKey.trim() && liveComparison.overlappingSentences.length > 0 && (
+            <button
+              type="button"
+              disabled={isGenerating}
+              onClick={() => void handleRequestAiDifferentiate()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-45"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {isGenerating ? '차별화 생성 중...' : `${recordB.anonId} AI 차별화 제안`}
+            </button>
+          )}
 
           <form method="dialog">
             <button
@@ -178,7 +238,61 @@ export function SimilarityCompareModal({
       </div>
 
       {/* Side-by-side comparison body */}
-      <div className="flex-1 overflow-y-auto bg-[#F6F7F9] p-5">
+      <div className="flex-1 overflow-y-auto bg-[#F6F7F9] p-5 space-y-4">
+        {aiError && (
+          <p role="alert" className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#B91C1C]">
+            {aiError}
+          </p>
+        )}
+
+        {diffSuggestion && (
+          <div className="rounded-xl border border-[#93C5FD] bg-white p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#1E3A5F]">
+                <Sparkles className="h-4 w-4" />
+                {labelB} 중복 문장 AI 차별화 Diff 제안 ({diffSuggestion.verifiedBytes.toLocaleString()} /{' '}
+                {maxBytes.toLocaleString()} B)
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDiffSuggestion(null)}
+                  className="rounded-lg border border-[#DCE2EC] bg-white px-2.5 py-1 text-xs font-semibold text-[#475569]"
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeText(recordB.anonId, diffSuggestion.suggestedText);
+                    setDiffSuggestion(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#047857] px-3 py-1 text-xs font-semibold text-white hover:bg-[#065F46]"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  차별화 수정안 적용
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[#DCE2EC] bg-[#F8FAFC] p-3 text-xs leading-6 whitespace-pre-wrap">
+              {wordDiffSegments.map((seg, i) =>
+                seg.type === 'delete' ? (
+                  <del key={i} className="diff-del">
+                    {seg.value}
+                  </del>
+                ) : seg.type === 'insert' ? (
+                  <ins key={i} className="diff-ins no-underline">
+                    {seg.value}
+                  </ins>
+                ) : (
+                  <span key={i}>{seg.value}</span>
+                )
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="grid gap-4 md:grid-cols-2">
           {/* Student A */}
           <div className="rounded-xl border border-[#DCE2EC] bg-white p-4 space-y-3">

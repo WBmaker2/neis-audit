@@ -3,11 +3,14 @@ import { AI_CATEGORY_LABELS } from '../../../constants/forbiddenDictionary';
 import type {
   AiAuditFinding,
   AuditConfig,
+  DismissedFinding,
   LocalAuditFlags,
+  PeerReviewComment,
   QualityStatsReport,
   SimilarityPair,
   StudentRecordRow,
 } from '../../../types/neisAudit';
+import { makeFindingKey } from '../../local/forbiddenRuleEngine';
 import { escapeXml } from '../xmlEscape';
 
 export interface AuditReportHwpxInput {
@@ -17,6 +20,8 @@ export interface AuditReportHwpxInput {
   aiFindingsByAnonId: Record<string, AiAuditFinding[]>;
   similarityPairs: SimilarityPair[];
   qualityStats: QualityStatsReport | null;
+  dismissedFindings?: DismissedFinding[];
+  peerCommentsByAnonId?: Record<string, PeerReviewComment>;
   generatedAtIso: string;
 }
 
@@ -83,6 +88,7 @@ ${trXml}
  * 교내 교차점검 증빙용 '학교생활기록부 자체 점검 결과서' section0.xml 생성
  * - A4 공문 여백: left/right=5669, top/bottom=4252 HWPUNIT
  * - 익명 번호(학생 01 등)만 사용하여 Zero-PII 준수
+ * - 예외 승인(Allowlist) 증빙 표, 맞춤법·품질 휴리스틱 통계, 교차점검자 코멘트·서명란 포함
  */
 export function buildReportSectionXml(input: AuditReportHwpxInput): string {
   const {
@@ -92,13 +98,15 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
     aiFindingsByAnonId,
     similarityPairs,
     qualityStats,
+    dismissedFindings = [],
+    peerCommentsByAnonId = {},
     generatedAtIso,
   } = input;
 
+  const dismissedSet = new Set(dismissedFindings.map((d) => d.findingKey));
   const dateFormatted = generatedAtIso.slice(0, 16).replace('T', ' ');
   const schoolLabel = SCHOOL_LEVEL_LABELS[config.schoolLevel];
 
-  // 유형별 적발 / 보완 완료 / 잔여 건수 집계
   const countCategory = (
     predicate: (rec: StudentRecordRow) => number
   ): { detected: number; resolved: number; remaining: number } => {
@@ -114,16 +122,32 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
     return { detected, resolved, remaining: Math.max(0, detected - resolved) };
   };
 
-  const forbiddenStat = countCategory(
-    (r) => localFlagsByAnonId[r.anonId]?.regexMatches.length ?? 0
+  const forbiddenStat = countCategory((r) =>
+    (localFlagsByAnonId[r.anonId]?.regexMatches ?? []).filter(
+      (m) => !dismissedSet.has(makeFindingKey(r.anonId, 'REGEX', m.matchedText))
+    ).length
   );
-  const contextStat = countCategory((r) => aiFindingsByAnonId[r.anonId]?.length ?? 0);
+  const contextStat = countCategory((r) =>
+    (aiFindingsByAnonId[r.anonId] ?? []).filter(
+      (f) => !dismissedSet.has(makeFindingKey(r.anonId, 'AI', f.quote))
+    ).length
+  );
   const overByteStat = countCategory((r) =>
     (localFlagsByAnonId[r.anonId]?.overByteAmount ?? 0) > 0 ? 1 : 0
   );
   const endingFormatStat = countCategory((r) => {
     const f = localFlagsByAnonId[r.anonId];
     return (f?.endingViolations.length ?? 0) + (f?.specialCharIssues.length ?? 0);
+  });
+  const typoQualityStat = countCategory((r) => {
+    const f = localFlagsByAnonId[r.anonId];
+    const tCnt = (f?.typoIssues ?? []).filter(
+      (t) => !dismissedSet.has(makeFindingKey(r.anonId, 'TYPO', t.matchedText))
+    ).length;
+    const qCnt = (f?.qualityIssues ?? []).filter(
+      (q) => !dismissedSet.has(makeFindingKey(r.anonId, 'QUALITY', q.kind))
+    ).length;
+    return tCnt + qCnt;
   });
 
   const resolvedMap = new Map(records.map((r) => [r.anonId, r.resolved]));
@@ -172,17 +196,17 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
       },
     ],
     [
-      { text: '점검 완료 현황', width: 9600, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      { text: '점검 완료 / 예외승인', width: 9600, charPrId: 3, paraPrId: 1, borderFillId: 3 },
       {
-        text: `${totalResolvedStudents} / ${records.length}명 점검 완료`,
+        text: `${totalResolvedStudents}/${records.length}명 완료 · 예외 승인 ${dismissedFindings.length}건`,
         width: 14495,
         charPrId: totalResolvedStudents === records.length ? 7 : 0,
         paraPrId: 0,
         borderFillId: 2,
       },
-      { text: '담당 점검자', width: 10000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      { text: '점검자 / 교차점검자', width: 10000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
       {
-        text: config.reviewerName || '담당 교사',
+        text: `${config.reviewerName || '담당 교사'} / ${config.peerReviewerName || '미지정'}`,
         width: 14095,
         charPrId: 0,
         paraPrId: 0,
@@ -208,15 +232,16 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
       remaining: simRemaining,
     }, '쌍'),
     makeStatRow('명사형 어미 혼용 및 특수문자·형식 오류', endingFormatStat, '건'),
+    makeStatRow('맞춤법·단골 오타 및 분량·문체 품질 유의', typoQualityStat, '건'),
   ];
   const summaryTable = makeTable(102, summaryRows);
 
   // 3. 주요 보완·확인 사례 표 (익명 번호 기준, 최대 20건)
   const caseRows: TableCellSpec[][] = [
     [
-      { text: '익명 번호', width: 7000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
-      { text: '바이트', width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 3 },
-      { text: '주요 점검 항목 및 보완 사유', width: 27690, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      { text: '익명 번호', width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      { text: '바이트', width: 6000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      { text: '주요 점검 항목 · 교차점검 의견', width: 28690, charPrId: 3, paraPrId: 1, borderFillId: 3 },
       { text: '처리 상태', width: 7000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
     ],
   ];
@@ -225,29 +250,44 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
     if (caseRows.length > 21) break;
     const lf = localFlagsByAnonId[rec.anonId];
     const af = aiFindingsByAnonId[rec.anonId] ?? [];
+    const peerNote = peerCommentsByAnonId[rec.anonId];
     const notes: string[] = [];
 
-    if (lf && lf.regexMatches.length > 0) {
+    const activeRegex = (lf?.regexMatches ?? []).filter(
+      (m) => !dismissedSet.has(makeFindingKey(rec.anonId, 'REGEX', m.matchedText))
+    );
+    if (activeRegex.length > 0) {
       notes.push(
-        `[금지어] ${lf.regexMatches.map((m) => `${m.categoryLabel}("${m.matchedText}")`).join(', ')}`
+        `[금지어] ${activeRegex.map((m) => `${m.categoryLabel}("${m.matchedText}")`).join(', ')}`
       );
     }
     if (lf && lf.overByteAmount > 0) {
       notes.push(`[바이트초과] +${lf.overByteAmount}B 초과`);
     }
-    if (af.length > 0) {
+    const activeAi = af.filter(
+      (f) => !dismissedSet.has(makeFindingKey(rec.anonId, 'AI', f.quote))
+    );
+    if (activeAi.length > 0) {
       notes.push(
-        `[AI문맥] ${af
+        `[AI문맥] ${activeAi
           .slice(0, 2)
-          .map((f) => `${AI_CATEGORY_LABELS[f.category] ?? f.category}("${f.quote.slice(0, 24)}")`)
+          .map((f) => `${AI_CATEGORY_LABELS[f.category] ?? f.category}("${f.quote.slice(0, 22)}")`)
           .join(', ')}`
       );
     }
     if (lf && lf.endingViolations.length > 0) {
       notes.push(`[어미오류] ${lf.endingViolations.length}건`);
     }
-    if (lf && lf.specialCharIssues.length > 0) {
-      notes.push(`[형식·기호] ${lf.specialCharIssues.length}건`);
+    if (lf && lf.typoIssues.length > 0) {
+      notes.push(
+        `[오타] ${lf.typoIssues
+          .slice(0, 2)
+          .map((t) => `${t.matchedText}→${t.suggestion}`)
+          .join(', ')}`
+      );
+    }
+    if (peerNote && peerNote.note.trim()) {
+      notes.push(`[교차점검 의견] ${peerNote.note.trim()}`);
     }
     if (rec.editedText !== rec.originalText && notes.length === 0) {
       notes.push('초안 교정 완료 (위반 사항 해소)');
@@ -256,15 +296,15 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
     if (notes.length === 0) continue;
 
     caseRows.push([
-      { text: rec.anonId, width: 7000, charPrId: 3, paraPrId: 1, borderFillId: 2 },
+      { text: rec.anonId, width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 2 },
       {
         text: `${rec.byteCount.toLocaleString()}B`,
-        width: 6500,
+        width: 6000,
         charPrId: lf && lf.overByteAmount > 0 ? 4 : 0,
         paraPrId: 1,
         borderFillId: lf && lf.overByteAmount > 0 ? 4 : 2,
       },
-      { text: notes.join(' / '), width: 27690, charPrId: 0, paraPrId: 0, borderFillId: 2 },
+      { text: notes.join(' / '), width: 28690, charPrId: 0, paraPrId: 0, borderFillId: 2 },
       {
         text: rec.resolved ? '조치 완료' : '보완 필요',
         width: 7000,
@@ -277,11 +317,11 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
 
   if (caseRows.length === 1) {
     caseRows.push([
-      { text: '전체', width: 7000, charPrId: 3, paraPrId: 1, borderFillId: 5 },
-      { text: `${avgBytes}B`, width: 6500, charPrId: 0, paraPrId: 1, borderFillId: 5 },
+      { text: '전체', width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 5 },
+      { text: `${avgBytes}B`, width: 6000, charPrId: 0, paraPrId: 1, borderFillId: 5 },
       {
         text: '기재 금지어·바이트 초과·어미 오류 등 주요 특이사항이 발견되지 않음.',
-        width: 27690,
+        width: 28690,
         charPrId: 7,
         paraPrId: 0,
         borderFillId: 5,
@@ -310,16 +350,43 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
           .join('\n')
       : makeParagraph('  - 20자 이상 80% 유사 반복 문장 또는 65% 이상 전체 유사 쌍 없음.', 0, 6, 200);
 
+  let nextSectionNum = 4;
+
+  // 예외 승인(Allowlist) 증빙 섹션 (있을 경우)
+  let dismissedXml = '';
+  if (dismissedFindings.length > 0) {
+    const dismissedRows: TableCellSpec[][] = [
+      [
+        { text: '익명 번호', width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+        { text: '구분', width: 9500, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+        { text: '대상 표현', width: 10500, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+        { text: '확인 후 예외 승인 사유', width: 21690, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      ],
+      ...dismissedFindings.slice(0, 15).map((d) => [
+        { text: d.anonId, width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 2 },
+        { text: d.categoryLabel, width: 9500, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+        { text: d.matchedText.slice(0, 30), width: 10500, charPrId: 0, paraPrId: 0, borderFillId: 2 },
+        { text: d.reason, width: 21690, charPrId: 7, paraPrId: 0, borderFillId: 2 },
+      ]),
+    ];
+    dismissedXml = [
+      makeParagraph(`${nextSectionNum}. 확인 후 예외 승인(오탐 무시) 증빙 내역`, 2, 2, 230),
+      makeTable(105, dismissedRows),
+    ].join('\n');
+    nextSectionNum += 1;
+  }
+
   // AI 통계 검산 요약 (있을 경우)
-  const aiSummaryXml = qualityStats
-    ? [
-        makeParagraph('4. AI 품질 통계 검산 요약 (Code Execution 기반)', 2, 2, 250),
-        makeParagraph(qualityStats.executiveSummary, 0, 0, 251),
-      ].join('\n')
-    : '';
+  let aiSummaryXml = '';
+  if (qualityStats) {
+    aiSummaryXml = [
+      makeParagraph(`${nextSectionNum}. AI 품질 통계 검산 요약 (Code Execution 기반)`, 2, 2, 250),
+      makeParagraph(qualityStats.executiveSummary, 0, 0, 251),
+    ].join('\n');
+    nextSectionNum += 1;
+  }
 
   // 확인 서명란 표
-  const signSectionNum = qualityStats ? '5' : '4';
   const signTable = makeTable(104, [
     [
       { text: '구분', width: 9600, charPrId: 3, paraPrId: 1, borderFillId: 3 },
@@ -335,7 +402,15 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
         paraPrId: 1,
         borderFillId: 2,
       },
-      { text: '                      (인)', width: 19295, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+      {
+        text: config.peerReviewerName
+          ? `${config.peerReviewerName}   (인)`
+          : '                      (인)',
+        width: 19295,
+        charPrId: 0,
+        paraPrId: 1,
+        borderFillId: 2,
+      },
     ],
     [
       { text: '확인 일자', width: 9600, charPrId: 3, paraPrId: 1, borderFillId: 3 },
@@ -391,8 +466,9 @@ ${summaryTable}
 ${makeParagraph('3. 주요 보완·확인 사례 (익명 번호 기준) 및 문장 중복 점검', 2, 2, 5)}
 ${casesTable}
 ${similarityParagraphs}
+${dismissedXml}
 ${aiSummaryXml}
-${makeParagraph(`${signSectionNum}. 자체 점검 및 교차 확인`, 2, 2, 300)}
+${makeParagraph(`${nextSectionNum}. 자체 점검 및 교차 확인`, 2, 2, 300)}
 ${signTable}
 </hs:sec>
 `;

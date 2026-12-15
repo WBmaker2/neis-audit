@@ -1,5 +1,9 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { AuditCheckpointState, CustomForbiddenTerm } from '../../types/neisAudit';
+import type {
+  AuditCheckpointState,
+  CustomForbiddenTerm,
+  DraftAutoSaveSnapshot,
+} from '../../types/neisAudit';
 
 interface NeisAuditDbSchema extends DBSchema {
   checkpoints: {
@@ -10,11 +14,16 @@ interface NeisAuditDbSchema extends DBSchema {
     key: string;
     value: CustomForbiddenTerm;
   };
+  draftSnapshots: {
+    key: string;
+    value: DraftAutoSaveSnapshot;
+  };
 }
 
 const DB_NAME = 'neis-audit-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const DEFAULT_CHECKPOINT_KEY = 'latest-audit-checkpoint';
+const DEFAULT_DRAFT_SNAPSHOT_KEY = 'latest-anonymized-draft';
 
 const API_KEY_STORAGE_KEY = 'neis_audit_api_key_v1';
 const TIER_ACK_STORAGE_KEY = 'neis_audit_tier_notice_ack_v1';
@@ -33,6 +42,9 @@ async function getDb(): Promise<IDBPDatabase<NeisAuditDbSchema> | null> {
           }
           if (!db.objectStoreNames.contains('customRules')) {
             db.createObjectStore('customRules', { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains('draftSnapshots')) {
+            db.createObjectStore('draftSnapshots', { keyPath: 'sessionId' });
           }
         },
       });
@@ -68,6 +80,33 @@ export async function clearAuditCheckpoint(): Promise<void> {
   const db = await getDb();
   if (!db) return;
   await db.delete('checkpoints', DEFAULT_CHECKPOINT_KEY);
+}
+
+/**
+ * Zero-PII 익명 편집본 자동 임시저장 (본안 유지: 실명·학번 매핑은 절대 저장하지 않음)
+ */
+export async function saveDraftAutoSave(
+  snapshot: Omit<DraftAutoSaveSnapshot, 'sessionId'>
+): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.put('draftSnapshots', {
+    ...snapshot,
+    sessionId: DEFAULT_DRAFT_SNAPSHOT_KEY,
+  });
+}
+
+export async function loadDraftAutoSave(): Promise<DraftAutoSaveSnapshot | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const found = await db.get('draftSnapshots', DEFAULT_DRAFT_SNAPSHOT_KEY);
+  return found ?? null;
+}
+
+export async function clearDraftAutoSave(): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.delete('draftSnapshots', DEFAULT_DRAFT_SNAPSHOT_KEY);
 }
 
 /**

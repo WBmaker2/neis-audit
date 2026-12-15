@@ -7,10 +7,14 @@ import {
   FileText,
   Pause,
   Play,
+  Printer,
   Ruler,
   ShieldAlert,
+  Sparkles,
   SpellCheck,
   Users,
+  UsersRound,
+  Wand2,
 } from 'lucide-react';
 import type {
   AuditCheckpointState,
@@ -25,6 +29,7 @@ interface AuditSummaryKpiBarProps {
   kpi: AuditKpiSummary;
   activeFilter: StudentFilterKey;
   onSelectFilter: (filter: StudentFilterKey) => void;
+  isComputingSimilarity: boolean;
   offlineOnly: boolean;
   hasApiKey: boolean;
   queueStatus: QueueStatus;
@@ -35,6 +40,9 @@ interface AuditSummaryKpiBarProps {
   onRunAiAudit: (resume: boolean) => void;
   onPauseAiAudit: () => void;
   onOpenQualityStats: () => void;
+  onOpenBulkFix: () => void;
+  onOpenPeerReview: () => void;
+  onPrintReport: () => void;
   onExportCsv: () => void;
   onExportHwpx: () => void;
   isExportingHwpx: boolean;
@@ -44,6 +52,7 @@ export function AuditSummaryKpiBar({
   kpi,
   activeFilter,
   onSelectFilter,
+  isComputingSimilarity,
   offlineOnly,
   hasApiKey,
   queueStatus,
@@ -54,6 +63,9 @@ export function AuditSummaryKpiBar({
   onRunAiAudit,
   onPauseAiAudit,
   onOpenQualityStats,
+  onOpenBulkFix,
+  onOpenPeerReview,
+  onPrintReport,
   onExportCsv,
   onExportHwpx,
   isExportingHwpx,
@@ -75,9 +87,9 @@ export function AuditSummaryKpiBar({
       className="border-b border-[#DCE2EC] bg-[#F8FAFC] px-4 py-3 sm:px-6"
     >
       <div className="mx-auto max-w-[1520px] space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* 5대 KPI 메트릭 스트립 (클릭 시 좌측 필터 즉시連動) */}
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* 6대 KPI 메트릭 스트립 */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <KpiChip
               icon={<Users className="h-3.5 w-3.5 text-[#1E3A5F]" />}
               label="총 점검"
@@ -92,7 +104,7 @@ export function AuditSummaryKpiBar({
               label="기재금지·문맥"
               value={`${kpi.forbiddenCount + kpi.contextIssueCount}건`}
               subValue={
-                kpi.contextIssueCount > 0 ? `로컬 ${kpi.forbiddenCount} · AI ${kpi.contextIssueCount}` : undefined
+                kpi.dismissedCount > 0 ? `예외 ${kpi.dismissedCount}` : undefined
               }
               active={activeFilter === 'CRITICAL'}
               tone={kpi.forbiddenCount + kpi.contextIssueCount > 0 ? 'danger' : 'ok'}
@@ -109,7 +121,7 @@ export function AuditSummaryKpiBar({
             <KpiChip
               icon={<CopyCheck className="h-3.5 w-3.5 text-[#4F46E5]" />}
               label="중복의심"
-              value={`${kpi.similarityPairCount}쌍`}
+              value={isComputingSimilarity ? '계산 중...' : `${kpi.similarityPairCount}쌍`}
               active={activeFilter === 'SIMILARITY'}
               tone={kpi.similarityPairCount > 0 ? 'indigo' : 'ok'}
               onClick={() => onSelectFilter('SIMILARITY')}
@@ -122,10 +134,38 @@ export function AuditSummaryKpiBar({
               tone={kpi.endingAndFormatCount > 0 ? 'warning' : 'ok'}
               onClick={() => onSelectFilter('FORMAT_ENDING')}
             />
+            <KpiChip
+              icon={<Sparkles className="h-3.5 w-3.5 text-[#0284C7]" />}
+              label="오타·품질"
+              value={`${kpi.typoAndQualityCount}건`}
+              active={activeFilter === 'QUALITY_TYPO'}
+              tone={kpi.typoAndQualityCount > 0 ? 'sky' : 'ok'}
+              onClick={() => onSelectFilter('QUALITY_TYPO')}
+            />
           </div>
 
-          {/* 우측 실행 및 내보내기 액션 */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* 우측 일괄 정리, AI 감사, 교차점검 및 내보내기 액션 */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenBulkFix}
+              disabled={kpi.totalStudents === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              일괄 정리
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenPeerReview}
+              disabled={kpi.totalStudents === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
+            >
+              <UsersRound className="h-3.5 w-3.5" />
+              교차점검
+            </button>
+
             {!offlineOnly && (
               <>
                 {queueStatus === 'running' ? (
@@ -143,10 +183,10 @@ export function AuditSummaryKpiBar({
                       <button
                         type="button"
                         onClick={() => onRunAiAudit(true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#EEF2F7] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#E2E8F0] transition-colors"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#1E3A5F] bg-[#EEF2F7] px-2.5 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#E2E8F0] transition-colors"
                       >
                         <Play className="h-3.5 w-3.5" />
-                        체크포인트 이어하기
+                        이어하기
                       </button>
                     )}
                     <button
@@ -154,7 +194,7 @@ export function AuditSummaryKpiBar({
                       onClick={() => onRunAiAudit(false)}
                       disabled={!hasApiKey || kpi.totalStudents === 0}
                       title={!hasApiKey ? '상단에서 API 키를 입력하세요' : 'Stage 1~3 AI 문맥 감사 시작'}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-45 transition-colors"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-45 transition-colors"
                     >
                       <Bot className="h-3.5 w-3.5" />
                       AI 문맥 정밀 감사
@@ -166,7 +206,7 @@ export function AuditSummaryKpiBar({
                   <button
                     type="button"
                     onClick={onOpenQualityStats}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F1F5F9] transition-colors"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F1F5F9] transition-colors"
                   >
                     <BarChart3 className="h-3.5 w-3.5" />
                     AI 통계 검산
@@ -177,9 +217,20 @@ export function AuditSummaryKpiBar({
 
             <button
               type="button"
+              onClick={onPrintReport}
+              disabled={kpi.totalStudents === 0}
+              title="A4 요약 리포트 인쇄 또는 PDF 저장"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              인쇄/PDF
+            </button>
+
+            <button
+              type="button"
               onClick={onExportCsv}
               disabled={kpi.totalStudents === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
             >
               <Download className="h-3.5 w-3.5 text-[#047857]" />
               NEIS CSV
@@ -189,7 +240,7 @@ export function AuditSummaryKpiBar({
               type="button"
               onClick={onExportHwpx}
               disabled={kpi.totalStudents === 0 || isExportingHwpx}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EFF6FF] disabled:opacity-45 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EFF6FF] disabled:opacity-45 transition-colors"
             >
               <FileText className="h-3.5 w-3.5" />
               {isExportingHwpx ? '생성 중...' : '자체점검 결과서 .hwpx'}
@@ -235,7 +286,7 @@ interface KpiChipProps {
   value: string;
   subValue?: string;
   active: boolean;
-  tone: 'neutral' | 'danger' | 'warning' | 'indigo' | 'ok';
+  tone: 'neutral' | 'danger' | 'warning' | 'indigo' | 'sky' | 'ok';
   onClick: () => void;
 }
 
@@ -245,6 +296,7 @@ function KpiChip({ icon, label, value, subValue, active, tone, onClick }: KpiChi
     danger: 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]',
     warning: 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]',
     indigo: 'border-[#C7D2FE] bg-[#EEF2FF] text-[#3730A3]',
+    sky: 'border-[#BAE6FD] bg-[#F0F9FF] text-[#075985]',
     ok: 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]',
   };
 
@@ -252,7 +304,7 @@ function KpiChip({ icon, label, value, subValue, active, tone, onClick }: KpiChi
     <button
       type="button"
       onClick={onClick}
-      className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
         toneStyles[tone]
       } ${active ? 'ring-2 ring-[#1E3A5F] ring-offset-1' : 'hover:opacity-90'}`}
     >
@@ -260,7 +312,7 @@ function KpiChip({ icon, label, value, subValue, active, tone, onClick }: KpiChi
       <span className="text-[11px] font-medium opacity-85">{label}</span>
       <span className="text-xs font-bold tabular-nums">{value}</span>
       {subValue && (
-        <span className="hidden xl:inline text-[10px] opacity-75 tabular-nums">({subValue})</span>
+        <span className="hidden 2xl:inline text-[10px] opacity-75 tabular-nums">({subValue})</span>
       )}
     </button>
   );

@@ -3,9 +3,11 @@ import {
   ClipboardPaste,
   FileSpreadsheet,
   FlaskConical,
+  History,
   RefreshCw,
   SlidersHorizontal,
   Upload,
+  UsersRound,
 } from 'lucide-react';
 import {
   NEIS_SECTION_PRESETS,
@@ -13,17 +15,29 @@ import {
   getPresetLabel,
   getPresetMaxBytes,
 } from '../constants/neisPresets';
-import type { AuditConfig, NeisSectionId, SchoolLevel } from '../types/neisAudit';
+import type {
+  AuditConfig,
+  DraftAutoSaveSnapshot,
+  NeisSectionId,
+  SchoolLevel,
+  TabularPreviewData,
+} from '../types/neisAudit';
 import type { RawImportedStudentRow } from '../services/local/localAnonymizer';
-import { parseNeisCsvFile, parseNeisTabularText } from '../services/csv/neisCsvParser';
+import { parseNeisTabularText } from '../services/csv/neisCsvParser';
+import { loadSpreadsheetOrCsvPreview } from '../services/csv/excelWorkbookParser';
 
 interface ImportAndPresetPanelProps {
   config: AuditConfig;
   onChangeConfig: (next: AuditConfig) => void;
   hasRecords: boolean;
   recordCount: number;
+  savedDraftSnapshot: DraftAutoSaveSnapshot | null;
+  onRestoreDraftSnapshot: () => void;
+  onDismissDraftSnapshot: () => void;
+  onFilePreviewReady: (preview: TabularPreviewData) => void;
   onImportRows: (rows: RawImportedStudentRow[], metaLabel: string) => void;
   onLoadSampleDataset: () => void;
+  onOpenPeerReviewModal: () => void;
 }
 
 export function ImportAndPresetPanel({
@@ -31,10 +45,15 @@ export function ImportAndPresetPanel({
   onChangeConfig,
   hasRecords,
   recordCount,
+  savedDraftSnapshot,
+  onRestoreDraftSnapshot,
+  onDismissDraftSnapshot,
+  onFilePreviewReady,
   onImportRows,
   onLoadSampleDataset,
+  onOpenPeerReviewModal,
 }: ImportAndPresetPanelProps) {
-  const [importTab, setImportTab] = useState<'CSV' | 'PASTE'>('CSV');
+  const [importTab, setImportTab] = useState<'FILE' | 'PASTE'>('FILE');
   const [pasteText, setPasteText] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [parseMessage, setParseMessage] = useState<string | null>(null);
@@ -66,19 +85,14 @@ export function ImportAndPresetPanel({
   const handleFile = async (file: File) => {
     setParseMessage(null);
     try {
-      const result = await parseNeisCsvFile(file);
-      if (result.rows.length === 0) {
-        setParseMessage(result.warnings[0] ?? '유효한 학생 초안 행을 찾지 못했습니다.');
-        return;
-      }
-      onImportRows(
-        result.rows,
-        `${file.name} (${result.detectedEncoding}, ${result.rows.length}명)`
-      );
+      const preview = await loadSpreadsheetOrCsvPreview(file);
+      onFilePreviewReady(preview);
       setExpandedWhenLoaded(false);
     } catch (err) {
       setParseMessage(
-        err instanceof Error ? err.message : 'CSV 파일을 읽는 중 오류가 발생했습니다.'
+        err instanceof Error
+          ? err.message
+          : '엑셀(.xlsx) 또는 CSV 파일을 읽는 중 오류가 발생했습니다.'
       );
     }
   };
@@ -95,7 +109,6 @@ export function ImportAndPresetPanel({
     setExpandedWhenLoaded(false);
   };
 
-  // 데이터 로드 후에는 2-Pane 작업공간 극대화를 위한 컴팩트 설정 바 표시
   if (hasRecords && !expandedWhenLoaded) {
     return (
       <section
@@ -184,7 +197,7 @@ export function ImportAndPresetPanel({
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE2EC] bg-white px-3 py-1 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F6F7F9] transition-colors"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              다른 CSV/초안 불러오기
+              다른 파일 불러오기
             </button>
           </div>
         </div>
@@ -194,6 +207,40 @@ export function ImportAndPresetPanel({
 
   return (
     <section className="mx-auto max-w-[1160px] px-4 py-8 sm:px-6">
+      {/* 익명 자동 임시저장 복구 배너 (Zero-PII 본안: 익명 편집본만 복구) */}
+      {!hasRecords && savedDraftSnapshot && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-xs">
+          <div className="flex items-center gap-2.5 text-[#1E3A5F]">
+            <History className="h-4 w-4 shrink-0" />
+            <div>
+              <strong className="text-[#0F172A]">
+                이전 작업의 익명 임시저장본({savedDraftSnapshot.records.length}명 ·{' '}
+                {savedDraftSnapshot.updatedAt.slice(0, 16).replace('T', ' ')})이 있습니다.
+              </strong>
+              <p className="text-[11px] text-[#334155]">
+                Zero-PII 원칙에 따라 실명·학번은 저장되지 않았으며, 익명 번호 기준 편집본·예외 승인·점검 완료 상태만 안전하게 복구됩니다.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onDismissDraftSnapshot}
+              className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 font-semibold text-[#475569] hover:bg-[#F8FAFC]"
+            >
+              삭제
+            </button>
+            <button
+              type="button"
+              onClick={onRestoreDraftSnapshot}
+              className="rounded-lg bg-[#1E3A5F] px-3.5 py-1.5 font-semibold text-white hover:bg-[#162C49]"
+            >
+              익명 편집본 이어하기
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="rounded-2xl border border-[#DCE2EC] bg-white p-6 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EEF1F6] pb-5">
           <div>
@@ -201,12 +248,12 @@ export function ImportAndPresetPanel({
               생기부 초안 일괄 불러오기 및 바이트 기준 설정
             </h2>
             <p className="mt-1 text-sm text-[#475569] max-w-[68ch]">
-              나이스 일괄입력 CSV(UTF-8/EUC-KR)를 올리거나 엑셀에서 바로 복사해 붙여넣으세요.
-              API 키 없이도 0.05초 내에 바이트 초과·1차 금지어·어미 오류·학생 간 문장 중복을 즉시 점검합니다.
+              나이스 엑셀(<code className="font-mono">.xlsx</code>)·CSV(UTF-8/EUC-KR) 파일을 올리거나 엑셀에서 바로 복사해 붙여넣으세요.
+              API 키 없이도 바이트 초과·1차 금지어·단골 오타·어미 오류·학생 간 문장 중복을 즉시 점검합니다.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {hasRecords && (
               <button
                 type="button"
@@ -216,6 +263,14 @@ export function ImportAndPresetPanel({
                 작업 화면으로 돌아가기
               </button>
             )}
+            <button
+              type="button"
+              onClick={onOpenPeerReviewModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F8FAFC] transition-colors"
+            >
+              <UsersRound className="h-4 w-4" />
+              교차점검 패키지 열기
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -325,15 +380,15 @@ export function ImportAndPresetPanel({
           <div className="flex items-center gap-2 border-b border-[#DCE2EC]">
             <button
               type="button"
-              onClick={() => setImportTab('CSV')}
+              onClick={() => setImportTab('FILE')}
               className={`inline-flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-xs font-semibold transition-colors ${
-                importTab === 'CSV'
+                importTab === 'FILE'
                   ? 'border-[#1E3A5F] text-[#0F172A]'
                   : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
               }`}
             >
               <FileSpreadsheet className="h-4 w-4" />
-              나이스 CSV 파일 업로드 (UTF-8 / EUC-KR 자동 감지)
+              엑셀(.xlsx) · 나이스 CSV 파일 업로드 (열 매핑 미리보기)
             </button>
             <button
               type="button"
@@ -349,7 +404,7 @@ export function ImportAndPresetPanel({
             </button>
           </div>
 
-          {importTab === 'CSV' ? (
+          {importTab === 'FILE' ? (
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -370,15 +425,15 @@ export function ImportAndPresetPanel({
             >
               <Upload className="h-8 w-8 text-[#1E3A5F]" strokeWidth={1.6} />
               <p className="mt-3 text-sm font-semibold text-[#0F172A]">
-                나이스 CSV 파일을 여기로 끌어다 놓거나 선택하세요
+                엑셀(.xlsx) 또는 나이스 CSV 파일을 여기로 끌어다 놓거나 선택하세요
               </p>
               <p className="mt-1 text-xs text-[#475569]">
-                헤더 예시: <code className="font-mono">학년, 반, 번호, 성명, 세부능력 및 특기사항</code> · UTF-8 및 엑셀 EUC-KR 자동 디코딩
+                상단 안내 문구·다중 시트가 있어도 업로드 직후 <strong>열 매핑 미리보기</strong>에서 시작 행과 열을 바로 지정할 수 있습니다.
               </p>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,.tsv,.txt,text/csv"
+                accept=".xlsx,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
                 className="sr-only"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -392,7 +447,7 @@ export function ImportAndPresetPanel({
                 className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
               >
                 <FileSpreadsheet className="h-4 w-4 text-[#1E3A5F]" />
-                CSV 파일 선택
+                엑셀(.xlsx) / CSV 파일 선택
               </button>
             </div>
           ) : (
@@ -424,7 +479,10 @@ export function ImportAndPresetPanel({
           )}
 
           {parseMessage && (
-            <p role="alert" className="mt-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-xs font-medium text-[#B91C1C]">
+            <p
+              role="alert"
+              className="mt-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-xs font-medium text-[#B91C1C]"
+            >
               {parseMessage}
             </p>
           )}

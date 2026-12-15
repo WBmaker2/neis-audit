@@ -92,6 +92,29 @@ export function isStandardNominalEnding(sentence: string): boolean {
 export const DECORATIVE_SYMBOL_PATTERN = /[★☆♥♡♣♠◆◇■□●○※♬♪♫☺☻→←↑↓⇒⇔]+|\^\^|ㅎㅎ+|ㅋㅋ+|ㅠㅠ+|ㅜㅜ+|!!+|\?\?+/g;
 
 /**
+ * 문맥 화이트리스트(오탐 완화 규칙):
+ * 학교교육계획서에 포함된 교내 행사이거나 일반 수업용 소프트웨어 도구명인 경우
+ * 즉시 CRITICAL 차단이 아니라 WARNING(교내/도구 문맥 확인 필요)으로 하향합니다.
+ */
+export const ALLOWLIST_CONTEXT_PATTERNS: Array<{
+  pattern: RegExp;
+  note: string;
+}> = [
+  {
+    pattern: /교내\s*[가-힣A-Za-z0-9\s]{0,12}(?:올림피아드|경시대회|전국대회|대회)/g,
+    note: '앞에 "교내"가 명시되어 있습니다. 학교교육계획서에 포함된 교내 행사라면 기재 가능 여부를 최종 확인 후 예외 승인할 수 있습니다.',
+  },
+  {
+    pattern: /(?:구글|Google)\s*(?:스프레드시트|설문지|설문|문서|슬라이드|콜랩|Colab|폼|클래스룸|드라이브|어스|맵|지도)/gi,
+    note: '수업용 범용 디지털 도구명("구글 스프레드시트" 등)으로 보입니다. 필요 시 "스프레드시트 도구" 등으로 순화하거나 예외 승인할 수 있습니다.',
+  },
+  {
+    pattern: /(?:네이버)\s*(?:지도|사전|데이터랩|폼)/gi,
+    note: '탐구 보조 도구명("네이버 지도/데이터랩" 등)으로 보입니다. "지도 서비스/공공 데이터"로 순화하거나 예외 승인할 수 있습니다.',
+  },
+];
+
+/**
  * AI 문맥 감사 카테고리 한국어 레이블
  */
 export const AI_CATEGORY_LABELS: Record<string, string> = {

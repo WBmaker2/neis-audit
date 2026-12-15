@@ -4,19 +4,23 @@ import {
   CopyCheck,
   Eye,
   EyeOff,
+  MessageSquareText,
   Ruler,
   Search,
   ShieldAlert,
+  Sparkles,
   SpellCheck,
 } from 'lucide-react';
 import type {
   AiAuditFinding,
   LocalAuditFlags,
   LocalRosterMap,
+  PeerReviewComment,
   SimilarityPair,
   StudentFilterKey,
   StudentRecordRow,
 } from '../types/neisAudit';
+import { makeFindingKey } from '../services/local/forbiddenRuleEngine';
 import { formatStudentDisplayLabel } from '../services/local/localAnonymizer';
 
 interface StudentFilterListProps {
@@ -26,6 +30,8 @@ interface StudentFilterListProps {
   localFlagsByAnonId: Record<string, LocalAuditFlags>;
   aiFindingsByAnonId: Record<string, AiAuditFinding[]>;
   similarityPairsByAnonId: Record<string, SimilarityPair[]>;
+  dismissedKeySet: Set<string>;
+  peerCommentsByAnonId: Record<string, PeerReviewComment>;
   selectedAnonId: string | null;
   onSelectStudent: (anonId: string) => void;
   activeFilter: StudentFilterKey;
@@ -42,6 +48,7 @@ const FILTER_OPTIONS: Array<{ key: StudentFilterKey; label: string }> = [
   { key: 'OVER_BYTE', label: '바이트 초과' },
   { key: 'SIMILARITY', label: '중복 의심' },
   { key: 'FORMAT_ENDING', label: '어미·형식' },
+  { key: 'QUALITY_TYPO', label: '오타·품질' },
   { key: 'UNRESOLVED', label: '미해결' },
   { key: 'RESOLVED', label: '완료' },
 ];
@@ -53,6 +60,8 @@ export function StudentFilterList({
   localFlagsByAnonId,
   aiFindingsByAnonId,
   similarityPairsByAnonId,
+  dismissedKeySet,
+  peerCommentsByAnonId,
   selectedAnonId,
   onSelectStudent,
   activeFilter,
@@ -66,22 +75,35 @@ export function StudentFilterList({
     const q = searchQuery.trim().toLowerCase();
     return records.filter((rec) => {
       const lf = localFlagsByAnonId[rec.anonId];
-      const af = aiFindingsByAnonId[rec.anonId] ?? [];
+      const af = (aiFindingsByAnonId[rec.anonId] ?? []).filter(
+        (f) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'AI', f.quote))
+      );
+      const activeRegex = (lf?.regexMatches ?? []).filter(
+        (m) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'REGEX', m.matchedText))
+      );
+      const activeTypos = (lf?.typoIssues ?? []).filter(
+        (t) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'TYPO', t.matchedText))
+      );
+      const activeQuality = (lf?.qualityIssues ?? []).filter(
+        (qi) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'QUALITY', qi.kind))
+      );
       const sim = similarityPairsByAnonId[rec.anonId] ?? [];
 
-      const hasCritical =
-        (lf?.regexMatches.length ?? 0) > 0 || af.length > 0;
+      const hasCritical = activeRegex.length > 0 || af.length > 0;
       const isOverByte = (lf?.overByteAmount ?? 0) > 0;
       const hasSim = sim.length > 0;
       const hasFormatEnding =
         (lf?.endingViolations.length ?? 0) > 0 ||
         (lf?.specialCharIssues.length ?? 0) > 0;
-      const hasAnyIssue = hasCritical || isOverByte || hasSim || hasFormatEnding;
+      const hasQualityTypo = activeTypos.length > 0 || activeQuality.length > 0;
+      const hasAnyIssue =
+        hasCritical || isOverByte || hasSim || hasFormatEnding || hasQualityTypo;
 
       if (activeFilter === 'CRITICAL' && !hasCritical) return false;
       if (activeFilter === 'OVER_BYTE' && !isOverByte) return false;
       if (activeFilter === 'SIMILARITY' && !hasSim) return false;
       if (activeFilter === 'FORMAT_ENDING' && !hasFormatEnding) return false;
+      if (activeFilter === 'QUALITY_TYPO' && !hasQualityTypo) return false;
       if (activeFilter === 'UNRESOLVED' && (rec.resolved || !hasAnyIssue)) return false;
       if (activeFilter === 'RESOLVED' && !rec.resolved) return false;
 
@@ -104,6 +126,7 @@ export function StudentFilterList({
     localFlagsByAnonId,
     aiFindingsByAnonId,
     similarityPairsByAnonId,
+    dismissedKeySet,
     activeFilter,
     searchQuery,
     showRealNames,
@@ -177,11 +200,23 @@ export function StudentFilterList({
         ) : (
           filteredRecords.map((rec, rowIdx) => {
             const lf = localFlagsByAnonId[rec.anonId];
-            const af = aiFindingsByAnonId[rec.anonId] ?? [];
+            const af = (aiFindingsByAnonId[rec.anonId] ?? []).filter(
+              (f) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'AI', f.quote))
+            );
+            const activeRegex = (lf?.regexMatches ?? []).filter(
+              (m) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'REGEX', m.matchedText))
+            );
+            const activeTypoQuality =
+              (lf?.typoIssues ?? []).filter(
+                (t) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'TYPO', t.matchedText))
+              ).length +
+              (lf?.qualityIssues ?? []).filter(
+                (qi) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'QUALITY', qi.kind))
+              ).length;
             const sim = similarityPairsByAnonId[rec.anonId] ?? [];
+            const peerNote = peerCommentsByAnonId[rec.anonId];
 
-            const regexCnt = lf?.regexMatches.length ?? 0;
-            const aiCnt = af.length;
+            const regexAiCnt = activeRegex.length + af.length;
             const endingFmtCnt =
               (lf?.endingViolations.length ?? 0) + (lf?.specialCharIssues.length ?? 0);
             const isOver = (lf?.overByteAmount ?? 0) > 0;
@@ -248,10 +283,10 @@ export function StudentFilterList({
 
                 {/* Issue icons row */}
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {regexCnt + aiCnt > 0 && (
+                  {regexAiCnt > 0 && (
                     <span className="inline-flex items-center gap-0.5 rounded bg-[#FEF2F2] px-1.5 py-0.5 text-[10px] font-semibold text-[#B91C1C] border border-[#FECACA] tabular-nums">
                       <ShieldAlert className="h-2.5 w-2.5" />
-                      위반 {regexCnt + aiCnt}
+                      위반 {regexAiCnt}
                     </span>
                   )}
                   {isOver && (
@@ -272,11 +307,27 @@ export function StudentFilterList({
                       어미·형식 {endingFmtCnt}
                     </span>
                   )}
-                  {regexCnt + aiCnt === 0 && !isOver && sim.length === 0 && endingFmtCnt === 0 && (
-                    <span className="text-[10px] font-medium text-[#059669]">
-                      1차 이상 없음
+                  {activeTypoQuality > 0 && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-[#F0F9FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#075985] border border-[#BAE6FD] tabular-nums">
+                      <Sparkles className="h-2.5 w-2.5" />
+                      오타·품질 {activeTypoQuality}
                     </span>
                   )}
+                  {peerNote && (peerNote.note.trim() || peerNote.approved) && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-semibold text-[#047857] border border-[#A7F3D0]">
+                      <MessageSquareText className="h-2.5 w-2.5" />
+                      교차의견
+                    </span>
+                  )}
+                  {regexAiCnt === 0 &&
+                    !isOver &&
+                    sim.length === 0 &&
+                    endingFmtCnt === 0 &&
+                    activeTypoQuality === 0 && (
+                      <span className="text-[10px] font-medium text-[#059669]">
+                        1차 이상 없음
+                      </span>
+                    )}
                 </div>
               </button>
             );

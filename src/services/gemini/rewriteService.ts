@@ -123,3 +123,84 @@ ${JSON.stringify(detectedFindings, null, 2)}`;
     generatedAt: new Date().toISOString(),
   };
 }
+
+export interface RequestDifferentiationOptions {
+  apiKey: string;
+  targetAnonId: string;
+  targetText: string;
+  referenceAnonId: string;
+  referenceText: string;
+  overlappingSentences: string[];
+  config: AuditConfig;
+  rosterMap: LocalRosterMap;
+  signal?: AbortSignal;
+}
+
+/**
+ * 병렬 비교 모달 전용 Stage 2 AI 차별화 제안:
+ * 기준 학생(reference)과 겹치는 문장 표현만 원 사실을 유지한 채 구조·어휘를 자연스럽게 차별화합니다.
+ */
+export async function requestAiDifferentiationSuggestion(
+  options: RequestDifferentiationOptions
+): Promise<RewriteSuggestion> {
+  const {
+    apiKey,
+    targetAnonId,
+    targetText,
+    referenceAnonId,
+    referenceText,
+    overlappingSentences,
+    config,
+    rosterMap,
+    signal,
+  } = options;
+
+  const maskedTarget = maskTextForAi(targetText, rosterMap).maskedText;
+  const maskedRef = maskTextForAi(referenceText, rosterMap).maskedText;
+  const maskedOverlaps = overlappingSentences.map(
+    (s) => maskTextForAi(s, rosterMap).maskedText
+  );
+
+  const inputPrompt = `학생(${targetAnonId})과 학생(${referenceAnonId})의 생기부 초안에서 아래 중복 문장이 탐지되었습니다.
+학생(${targetAnonId})의 본문만 수정하여 중복 문장 표현을 자연스럽게 차별화해줘.
+- 절대 금지: 학생(${targetAnonId}) 원문에 없는 새로운 활동·도서·수치·역할을 지어내지 말 것.
+- 필수 조건:
+  1) 겹치는 문장의 문장 구조·어순·어휘를 달리 표현하여 학생(${referenceAnonId}) 본문과 문자 3-gram 유사도를 크게 낮출 것.
+  2) 명사형 종결어미(~함., ~임., ~음., ~보임., ~드러냄.)로 통일할 것.
+  3) NEIS UTF-8 기준 ${config.maxBytes} Bytes 이내를 유지할 것.
+
+[수정 대상: ${targetAnonId}]
+${maskedTarget}
+
+[비교 기준: ${referenceAnonId} (참고용, 이 문장과 겹치지 않도록 표현 차별화)]
+${maskedRef}
+
+[탐지된 중복 문장]
+${JSON.stringify(maskedOverlaps, null, 2)}`;
+
+  assertNoPiiInPayload(inputPrompt, rosterMap);
+
+  const response = await callGeminiInteraction({
+    apiKey,
+    input: inputPrompt,
+    systemInstruction: STAGE2_SYSTEM_INSTRUCTION,
+    thinkingLevel: 'high',
+    jsonSchema: rewriteSuggestionJsonSchema,
+    signal,
+  });
+
+  const parsed = rewriteResponseSchema.parse(parseJsonSafely<unknown>(response.outputText));
+  const verified = countNeisBytes(parsed.suggestedText, { maxBytes: config.maxBytes });
+
+  return {
+    anonId: targetAnonId,
+    originalText: targetText,
+    suggestedText: parsed.suggestedText,
+    verifiedBytes: verified.totalBytes,
+    maxBytes: config.maxBytes,
+    withinLimit: verified.totalBytes <= config.maxBytes,
+    changeSummary: parsed.changeSummary,
+    generatedBy: 'AI',
+    generatedAt: new Date().toISOString(),
+  };
+}

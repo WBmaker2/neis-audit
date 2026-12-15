@@ -1,10 +1,15 @@
 import {
+  ALLOWLIST_CONTEXT_PATTERNS,
   BUILTIN_FORBIDDEN_RULES,
   DECORATIVE_SYMBOL_PATTERN,
   FORBIDDEN_CATEGORY_LABELS,
   NON_STANDARD_ENDING_PATTERN,
   isStandardNominalEnding,
 } from '../../constants/forbiddenDictionary';
+import {
+  applyAutoFixableTypos,
+  findTypoIssues,
+} from '../../constants/koreanTypoDictionary';
 import type {
   CustomForbiddenTerm,
   EndingViolation,
@@ -13,6 +18,7 @@ import type {
   SpecialCharIssue,
 } from '../../types/neisAudit';
 import { countNeisBytes } from './neisByteCounter';
+import { evaluateQualityHeuristics } from './qualityHeuristics';
 
 export interface SentenceSpan {
   text: string;
@@ -84,21 +90,34 @@ function escapeRegExp(str: string): string {
 }
 
 /**
+ * 개별 지적 항목의 고유 키를 생성합니다 (예외 승인 / 오탐 무시 매칭용).
+ */
+export function makeFindingKey(anonId: string, kind: string, token: string): string {
+  return `${anonId}::${kind}::${token.trim().toLowerCase()}`;
+}
+
+/**
  * Layer 1 결정론적 감사 실행:
  * 1) NEIS 바이트 계산
- * 2) 내장 + 커스텀 1차 금지어 정규식 탐지
+ * 2) 내장 + 커스텀 1차 금지어 정규식 탐지 (문맥 화이트리스트 WARNING 하향 포함)
  * 3) 명사형 종결어미 혼용 및 마침표 누락 검사
  * 4) 4바이트 이모지·장식 특수문자·괄호 짝 불일치·연속 공백 검사
+ * 5) 단골 맞춤법·외래어 오타 탐지 및 로컬 품질 휴리스틱(분량·추상어·단조 반복)
  */
 export function runLocalAudit(
   text: string,
   maxBytes: number,
-  customTerms: CustomForbiddenTerm[] = []
+  customTerms: CustomForbiddenTerm[] = [],
+  classMedianBytes?: number
 ): LocalAuditFlags {
   const byteInfo = countNeisBytes(text, { maxBytes });
   const regexMatches = findForbiddenMatches(text, customTerms);
   const endingViolations = findEndingViolations(text);
   const specialCharIssues = findSpecialCharIssues(text);
+  const typoIssues = findTypoIssues(text);
+  const qualityIssues = evaluateQualityHeuristics(text, byteInfo.totalBytes, {
+    classMedianBytes,
+  });
 
   return {
     byteInfo,
@@ -106,7 +125,28 @@ export function runLocalAudit(
     regexMatches,
     endingViolations,
     specialCharIssues,
+    typoIssues,
+    qualityIssues,
   };
+}
+
+function findAllowlistNoteForSpan(text: string, start: number, end: number): string | null {
+  for (const rule of ALLOWLIST_CONTEXT_PATTERNS) {
+    const regex = new RegExp(
+      rule.pattern.source,
+      rule.pattern.flags.includes('g') ? rule.pattern.flags : `${rule.pattern.flags}g`
+    );
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(text)) !== null) {
+      const mStart = m.index;
+      const mEnd = m.index + m[0].length;
+      if (mStart <= start && mEnd >= end) {
+        return rule.note;
+      }
+      if (!m[0]) regex.lastIndex += 1;
+    }
+  }
+  return null;
 }
 
 export function findForbiddenMatches(
@@ -126,14 +166,18 @@ export function findForbiddenMatches(
         continue;
       }
       seq += 1;
+      const start = m.index;
+      const end = m.index + m[0].length;
+      const allowlistNote = findAllowlistNoteForSpan(text, start, end);
       matches.push({
         id: `regex-${rule.category}-${seq}`,
         category: rule.category,
         categoryLabel: rule.categoryLabel,
+        severity: allowlistNote ? 'WARNING' : 'CRITICAL',
         matchedText: m[0],
-        start: m.index,
-        end: m.index + m[0].length,
-        reason: rule.reason,
+        start,
+        end,
+        reason: allowlistNote ? `${allowlistNote} (${rule.reason})` : rule.reason,
         policyReference: rule.policyReference,
       });
     }
@@ -154,6 +198,7 @@ export function findForbiddenMatches(
         id: `custom-${custom.id}-${seq}`,
         category: 'CUSTOM_RULE',
         categoryLabel: FORBIDDEN_CATEGORY_LABELS.CUSTOM_RULE,
+        severity: 'CRITICAL',
         matchedText: m[0],
         start: m.index,
         end: m.index + m[0].length,
@@ -421,6 +466,13 @@ export function buildLocalFormatFix(text: string): {
   }
   if (endingChanged) {
     changes.push('서술형 어미(~했다., ~합니다. 등)를 표준 명사형 어미(~함., ~임., ~보임.)로 통일');
+  }
+
+  // 3.5) 명확한 단골 맞춤법 오타 자동 보정 (역활→역할, 최대값→최댓값 등)
+  const typoFixed = applyAutoFixableTypos(next);
+  if (typoFixed.fixedCount > 0) {
+    next = typoFixed.text;
+    changes.push(`명확한 단골 맞춤법·표준어 오타 ${typoFixed.fixedCount}건 교정`);
   }
 
   // 4) 연속 공백 및 앞뒤 여백 정리
