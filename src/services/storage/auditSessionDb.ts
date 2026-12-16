@@ -110,6 +110,42 @@ export async function clearDraftAutoSave(): Promise<void> {
 }
 
 /**
+ * Zero-PII 멀티 과목·학급 워크스페이스 관리 (IndexedDB draftSnapshots 스토어 재활용)
+ * - 실명·학번은 절대 저장하지 않으며 익명 번호 기준 편집본·설정·교차의견만 보관합니다.
+ */
+export async function listSavedWorkspaces(): Promise<DraftAutoSaveSnapshot[]> {
+  const db = await getDb();
+  if (!db) return [];
+  const all = await db.getAll('draftSnapshots');
+  return all
+    .filter((item) => item.sessionId !== DEFAULT_DRAFT_SNAPSHOT_KEY)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function saveNamedWorkspace(
+  snapshot: Omit<DraftAutoSaveSnapshot, 'sessionId'>,
+  existingSessionId?: string
+): Promise<DraftAutoSaveSnapshot> {
+  const sessionId =
+    existingSessionId || `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const full: DraftAutoSaveSnapshot = {
+    ...snapshot,
+    sessionId,
+  };
+  const db = await getDb();
+  if (db) {
+    await db.put('draftSnapshots', full);
+  }
+  return full;
+}
+
+export async function deleteSavedWorkspace(sessionId: string): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.delete('draftSnapshots', sessionId);
+}
+
+/**
  * 교내 커스텀 금지어 사전 관리
  */
 export async function listCustomForbiddenTerms(): Promise<CustomForbiddenTerm[]> {
@@ -171,5 +207,29 @@ export function saveTierNoticeState(acknowledged: boolean, isPaidTier: boolean):
     localStorage.setItem(PAID_TIER_FLAG_KEY, isPaidTier ? '1' : '0');
   } catch {
     // ignore
+  }
+}
+
+/**
+ * 공용 교무실 PC 퇴근 전 1클릭 완전 흔적 파기(Zero-Trace Purge):
+ * localStorage API 키/정책 + IndexedDB 임시저장본·배치 체크포인트를 모두 삭제합니다.
+ * (교내 커스텀 금지어 사전은 옵션에 따라 보존 또는 함께 삭제)
+ */
+export async function clearAllLocalTraces(options: { includeCustomRules?: boolean } = {}): Promise<void> {
+  try {
+    localStorage.removeItem(API_KEY_STORAGE_KEY);
+    localStorage.removeItem(TIER_ACK_STORAGE_KEY);
+    localStorage.removeItem(PAID_TIER_FLAG_KEY);
+  } catch {
+    // ignore storage errors
+  }
+
+  const db = await getDb();
+  if (!db) return;
+
+  await db.clear('checkpoints');
+  await db.clear('draftSnapshots');
+  if (options.includeCustomRules) {
+    await db.clear('customRules');
   }
 }

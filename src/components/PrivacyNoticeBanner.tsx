@@ -8,6 +8,7 @@ import {
   KeyRound,
   Lock,
   ShieldCheck,
+  Trash2,
   WifiOff,
 } from 'lucide-react';
 
@@ -23,6 +24,15 @@ interface PrivacyNoticeBannerProps {
   customTermCount: number;
   onOpenCustomDict: () => void;
   maskedNameCountTotal: number;
+  schoolName?: string;
+  onChangeSchoolName?: (name: string) => void;
+  payloadPreview?: {
+    sampleJson: string;
+    totalMaskedCount: number;
+    passedAssertion: boolean;
+    errorMessage: string | null;
+  } | null;
+  onPurgeAllTraces?: () => void;
 }
 
 export function PrivacyNoticeBanner({
@@ -37,9 +47,14 @@ export function PrivacyNoticeBanner({
   customTermCount,
   onOpenCustomDict,
   maskedNameCountTotal,
+  schoolName = '',
+  onChangeSchoolName,
+  payloadPreview = null,
+  onPurgeAllTraces,
 }: PrivacyNoticeBannerProps) {
   const [showKey, setShowKey] = useState(false);
   const [showPolicyDetail, setShowPolicyDetail] = useState(false);
+  const [showPayloadSample, setShowPayloadSample] = useState(false);
 
   return (
     <header className="border-b border-[#DCE2EC] bg-white">
@@ -125,6 +140,18 @@ export function PrivacyNoticeBanner({
               <Info className="h-3.5 w-3.5" />
               보안·API 정책
             </button>
+
+            {onPurgeAllTraces && (
+              <button
+                type="button"
+                onClick={onPurgeAllTraces}
+                title="공용 PC 퇴근 전 API 키, 임시저장, 메모리 명부를 모두 즉시 파기합니다"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 text-xs font-semibold text-[#B91C1C] hover:bg-[#FEE2E2] transition-colors"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                흔적 지우기
+              </button>
+            )}
           </div>
         </div>
 
@@ -191,21 +218,76 @@ export function PrivacyNoticeBanner({
 
         {/* Privacy & API Tier Disclosure Drawer */}
         {showPolicyDetail && (
-          <div className="mt-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3.5 text-xs text-[#1E3A5F] leading-relaxed">
-            <p className="font-bold text-[#0F172A] mb-1">
-              개인정보 보호(Zero-PII) 및 Google AI Studio API 데이터 활용 고지
-            </p>
-            <ul className="list-disc pl-4 space-y-1 text-[#1E3A5F]">
-              <li>
-                <strong>로컬 분리 보관:</strong> 업로드한 CSV의 학년·반·번호·학번·성명 열은 브라우저 휘발성 메모리(<code className="font-mono">LocalRosterMap</code>)에만 보관되며, IndexedDB나 외부 서버에 절대 전송·저장되지 않습니다.
-              </li>
-              <li>
-                <strong>전송 전 자동 마스킹 및 차단:</strong> AI 2차 감사 호출 시 본문 속 학생 실명·학번을 <code className="font-mono">[학생]</code>으로 치환하며, 직렬화 페이로드 단언 검증(<code className="font-mono">assertNoPiiInPayload</code>)을 통과한 익명 텍스트만 <code className="font-mono">store: false</code> 옵션으로 전송합니다.
-              </li>
-              <li>
-                <strong>무료 Tier vs 유료 Tier 고지:</strong> Google AI Studio <strong>무료 Tier</strong> API 키는 Google 약관상 제품 개선에 프롬프트가 활용될 수 있습니다. 민감한 교육 현장 기록의 AI 2차 감사는 <strong>오프라인 1차 단독 모드</strong>를 우선 활용하거나, 데이터 미학습이 보장되는 <strong>유료 Tier(Billing 활성화) API 키</strong> 사용을 권장합니다.
-              </li>
-            </ul>
+          <div className="mt-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3.5 text-xs text-[#1E3A5F] leading-relaxed space-y-3">
+            <div>
+              <p className="font-bold text-[#0F172A] mb-1">
+                개인정보 보호(Zero-PII) 및 Google AI Studio API 데이터 활용 고지
+              </p>
+              <ul className="list-disc pl-4 space-y-1 text-[#1E3A5F]">
+                <li>
+                  <strong>로컬 분리 보관:</strong> 업로드한 CSV/XLSX의 학년·반·번호·학번·성명 열은 브라우저 휘발성 메모리(<code className="font-mono">LocalRosterMap</code>)에만 보관되며, IndexedDB나 외부 서버에 절대 전송·저장되지 않습니다.
+                </li>
+                <li>
+                  <strong>전송 전 정밀 마스킹 및 차단:</strong> 실명(2자 일반명사형 이름 문맥 보호), 학번, 주민번호, 휴대전화, 이메일, 생년월일, 학교명을 자동 치환하고 직렬화 단언 검증(<code className="font-mono">assertNoPiiInPayload</code>)을 통과한 익명 텍스트만 <code className="font-mono">store: false</code> 옵션으로 전송합니다.
+                </li>
+                <li>
+                  <strong>무료 Tier vs 유료 Tier 고지:</strong> Google AI Studio <strong>무료 Tier</strong> API 키는 Google 약관상 제품 개선에 프롬프트가 활용될 수 있습니다. 민감한 교육 현장 기록의 AI 2차 감사는 <strong>오프라인 1차 단독 모드</strong>를 우선 활용하거나, 데이터 미학습이 보장되는 <strong>유료 Tier(Billing 활성화) API 키</strong> 사용을 권장합니다.
+                </li>
+              </ul>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#BFDBFE] pt-2.5">
+              {onChangeSchoolName && (
+                <div className="flex items-center gap-2">
+                  <label htmlFor="school-mask-input" className="font-semibold text-[#0F172A]">
+                    학교명 자동 마스킹 (선택):
+                  </label>
+                  <input
+                    id="school-mask-input"
+                    type="text"
+                    value={schoolName}
+                    onChange={(e) => onChangeSchoolName(e.target.value)}
+                    placeholder="예: 한국고등학교 (본문 내 학교명 → [학교])"
+                    className="w-64 rounded-lg border border-[#93C5FD] bg-white px-2.5 py-1 text-xs text-[#0F172A]"
+                  />
+                </div>
+              )}
+
+              {payloadPreview && (
+                <button
+                  type="button"
+                  onClick={() => setShowPayloadSample((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#1E3A5F] bg-white px-2.5 py-1 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF2F7]"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  {showPayloadSample ? '전송 페이로드 닫기' : 'AI 전송 익명 페이로드 미리보기'}
+                </button>
+              )}
+            </div>
+
+            {showPayloadSample && payloadPreview && (
+              <div className="rounded-lg border border-[#93C5FD] bg-white p-3">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="font-semibold text-[#0F172A]">
+                    실제 외부 API 전송 형식 샘플 (상위 5명 · 실명/학번 0건 검증)
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      payloadPreview.passedAssertion
+                        ? 'bg-[#ECFDF5] text-[#047857]'
+                        : 'bg-[#FEF2F2] text-[#B91C1C]'
+                    }`}
+                  >
+                    {payloadPreview.passedAssertion
+                      ? `Zero-PII 통과 (마스킹 ${payloadPreview.totalMaskedCount}건)`
+                      : payloadPreview.errorMessage || 'PII 경고'}
+                  </span>
+                </div>
+                <pre className="max-h-48 overflow-auto rounded bg-[#F8FAFC] p-2.5 font-mono text-[11px] text-[#334155] whitespace-pre-wrap">
+                  {payloadPreview.sampleJson}
+                </pre>
+              </div>
+            )}
           </div>
         )}
       </div>

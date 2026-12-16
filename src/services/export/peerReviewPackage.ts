@@ -28,6 +28,8 @@ const peerReviewPackageSchema = z.object({
     subjectOrTitle: z.string(),
     reviewerName: z.string(),
     peerReviewerName: z.string().optional(),
+    schoolName: z.string().optional(),
+    endingPolicy: z.enum(['NOMINAL_ONLY', 'FLEXIBLE']).optional(),
   }),
   peerReviewerName: z.string(),
   records: z.array(
@@ -76,6 +78,7 @@ const peerReviewPackageSchema = z.object({
       note: z.string(),
       approved: z.boolean(),
       updatedAt: z.string(),
+      suggestedText: z.string().optional(),
     })
   ),
 });
@@ -105,30 +108,43 @@ export function buildPeerReviewPackageJson(params: BuildPeerPackageParams): stri
     peerCommentsByAnonId,
   } = params;
 
+  const maskOpts = { schoolName: config.schoolName };
   const anonymizedRecords = records.map((rec) => ({
     anonId: rec.anonId,
     index: rec.index,
-    originalText: maskTextForAi(rec.originalText, rosterMap).maskedText,
-    editedText: maskTextForAi(rec.editedText, rosterMap).maskedText,
+    originalText: maskTextForAi(rec.originalText, rosterMap, maskOpts).maskedText,
+    editedText: maskTextForAi(rec.editedText, rosterMap, maskOpts).maskedText,
     resolved: rec.resolved,
   }));
+
+  const anonymizedPeerComments: Record<string, PeerReviewComment> = {};
+  for (const [k, comment] of Object.entries(peerCommentsByAnonId)) {
+    anonymizedPeerComments[k] = {
+      ...comment,
+      note: maskTextForAi(comment.note, rosterMap, maskOpts).maskedText,
+      suggestedText: comment.suggestedText
+        ? maskTextForAi(comment.suggestedText, rosterMap, maskOpts).maskedText
+        : undefined,
+    };
+  }
 
   const pkg: PeerReviewPackage = {
     schemaVersion: 'neis-audit-peer-v1',
     exportedAt: new Date().toISOString(),
     config: {
       ...config,
+      schoolName: undefined,
       peerReviewerName: peerReviewerName.trim() || config.peerReviewerName || '',
     },
     peerReviewerName: peerReviewerName.trim() || config.peerReviewerName || '',
     records: anonymizedRecords,
     dismissedFindings,
     aiFindingsByAnonId,
-    peerCommentsByAnonId,
+    peerCommentsByAnonId: anonymizedPeerComments,
   };
 
   const serialized = JSON.stringify(pkg, null, 2);
-  assertNoPiiInPayload(serialized, rosterMap);
+  assertNoPiiInPayload(serialized, rosterMap, maskOpts);
   return serialized;
 }
 

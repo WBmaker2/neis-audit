@@ -3,6 +3,7 @@ import {
   ClipboardPaste,
   FileSpreadsheet,
   FlaskConical,
+  FolderKanban,
   History,
   RefreshCw,
   SlidersHorizontal,
@@ -18,6 +19,7 @@ import {
 import type {
   AuditConfig,
   DraftAutoSaveSnapshot,
+  EndingPolicy,
   NeisSectionId,
   SchoolLevel,
   TabularPreviewData,
@@ -38,6 +40,8 @@ interface ImportAndPresetPanelProps {
   onImportRows: (rows: RawImportedStudentRow[], metaLabel: string) => void;
   onLoadSampleDataset: () => void;
   onOpenPeerReviewModal: () => void;
+  savedWorkspaceCount?: number;
+  onOpenWorkspaceModal?: () => void;
 }
 
 export function ImportAndPresetPanel({
@@ -52,6 +56,8 @@ export function ImportAndPresetPanel({
   onImportRows,
   onLoadSampleDataset,
   onOpenPeerReviewModal,
+  savedWorkspaceCount = 0,
+  onOpenWorkspaceModal,
 }: ImportAndPresetPanelProps) {
   const [importTab, setImportTab] = useState<'FILE' | 'PASTE'>('FILE');
   const [pasteText, setPasteText] = useState('');
@@ -65,10 +71,15 @@ export function ImportAndPresetPanel({
       config.sectionId === 'CUSTOM'
         ? config.maxBytes
         : getPresetMaxBytes(config.sectionId, schoolLevel);
+    const nextEndingPolicy: EndingPolicy =
+      schoolLevel === 'ELEMENTARY'
+        ? config.endingPolicy ?? 'FLEXIBLE'
+        : 'NOMINAL_ONLY';
     onChangeConfig({
       ...config,
       schoolLevel,
       maxBytes: nextMax,
+      endingPolicy: nextEndingPolicy,
     });
   };
 
@@ -168,6 +179,22 @@ export function ImportAndPresetPanel({
               <span className="font-mono text-[#475569]">Bytes</span>
             </div>
 
+            <select
+              aria-label="종결 어미 정책"
+              value={config.endingPolicy ?? 'NOMINAL_ONLY'}
+              onChange={(e) =>
+                onChangeConfig({
+                  ...config,
+                  endingPolicy: e.target.value as EndingPolicy,
+                })
+              }
+              title="초등·학교 정책에 따라 명사형 통일 또는 유연 문체(정중체 일관 허용)를 선택할 수 있습니다"
+              className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A]"
+            >
+              <option value="NOMINAL_ONLY">어미: 명사형(~함.)</option>
+              <option value="FLEXIBLE">어미: 유연(~함./~합니다. 일관)</option>
+            </select>
+
             <input
               type="text"
               aria-label="점검 과목 또는 학급 제목"
@@ -191,6 +218,16 @@ export function ImportAndPresetPanel({
             <span className="text-xs text-[#475569] tabular-nums">
               현재 {recordCount}명 로드됨
             </span>
+            {onOpenWorkspaceModal && (
+              <button
+                type="button"
+                onClick={onOpenWorkspaceModal}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F6F7F9] transition-colors tabular-nums"
+              >
+                <FolderKanban className="h-3.5 w-3.5" />
+                워크스페이스 ({savedWorkspaceCount})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setExpandedWhenLoaded(true)}
@@ -261,6 +298,16 @@ export function ImportAndPresetPanel({
                 className="rounded-lg border border-[#DCE2EC] bg-white px-3.5 py-2 text-xs font-semibold text-[#475569] hover:bg-[#F6F7F9]"
               >
                 작업 화면으로 돌아가기
+              </button>
+            )}
+            {onOpenWorkspaceModal && (
+              <button
+                type="button"
+                onClick={onOpenWorkspaceModal}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F8FAFC] transition-colors tabular-nums"
+              >
+                <FolderKanban className="h-4 w-4" />
+                워크스페이스 ({savedWorkspaceCount})
               </button>
             )}
             <button
@@ -372,6 +419,31 @@ export function ImportAndPresetPanel({
               placeholder="예: 홍길동 교사"
               className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A]"
             />
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EEF1F6] bg-[#F8FAFC] px-3.5 py-2 text-xs">
+          <span className="text-[#475569]">
+            <strong className="text-[#0F172A]">{SCHOOL_LEVEL_LABELS[config.schoolLevel]}</strong> 맞춤 기재요령 규칙 활성화 중 (초·중·고 동등 지원)
+          </span>
+          <div className="flex items-center gap-2">
+            <label htmlFor="preset-ending-policy" className="font-semibold text-[#334155]">
+              어미 검사 정책:
+            </label>
+            <select
+              id="preset-ending-policy"
+              value={config.endingPolicy ?? 'NOMINAL_ONLY'}
+              onChange={(e) =>
+                onChangeConfig({
+                  ...config,
+                  endingPolicy: e.target.value as EndingPolicy,
+                })
+              }
+              className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A]"
+            >
+              <option value="NOMINAL_ONLY">표준 명사형 통일 (~함., ~임.)</option>
+              <option value="FLEXIBLE">유연 문체 허용 (초등 정중체 ~합니다. 일관 허용)</option>
+            </select>
           </div>
         </div>
 

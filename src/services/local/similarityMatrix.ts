@@ -1,4 +1,8 @@
-import type { SentenceOverlap, SimilarityPair } from '../../types/neisAudit';
+import type {
+  SentenceOverlap,
+  SimilarityCluster,
+  SimilarityPair,
+} from '../../types/neisAudit';
 import { splitSentencesWithOffsets } from './forbiddenRuleEngine';
 
 export interface SimilarityInputRecord {
@@ -10,6 +14,7 @@ export interface SimilarityMatrixOptions {
   overallThreshold?: number;
   sentenceThreshold?: number;
   minSentenceLength?: number;
+  excludedPhrases?: string[];
 }
 
 interface TrigramVector {
@@ -100,15 +105,34 @@ export function computeSimilarityMatrix(
   const overallThreshold = options.overallThreshold ?? 0.65;
   const sentenceThreshold = options.sentenceThreshold ?? 0.8;
   const minSentenceLength = options.minSentenceLength ?? 20;
+  const normalizedExcluded = (options.excludedPhrases ?? [])
+    .map((p) => normalizeForTrigram(p))
+    .filter((p) => p.length >= 6);
+
+  const stripExcludedPhrases = (text: string): string => {
+    if (!options.excludedPhrases || options.excludedPhrases.length === 0) return text;
+    let out = text;
+    for (const phrase of options.excludedPhrases) {
+      const clean = phrase.trim();
+      if (clean.length < 6) continue;
+      out = out.split(clean).join(' ');
+    }
+    return out;
+  };
 
   const prepared: PreparedDoc[] = records.map((rec) => {
-    const docNorm = normalizeForTrigram(rec.text);
+    const cleanedDocText = stripExcludedPhrases(rec.text);
+    const docNorm = normalizeForTrigram(cleanedDocText);
     const docVector = buildTrigramVector(docNorm);
 
     const sentenceSpans = splitSentencesWithOffsets(rec.text);
     const sentences: PreparedSentence[] = [];
     for (const span of sentenceSpans) {
       const normalized = normalizeForTrigram(span.text);
+      const isExcludedSentence = normalizedExcluded.some(
+        (ex) => normalized.includes(ex) && ex.length / Math.max(1, normalized.length) >= 0.6
+      );
+      if (isExcludedSentence) continue;
       if (normalized.length >= minSentenceLength) {
         sentences.push({
           raw: span.text,
@@ -237,4 +261,81 @@ export function compareTwoStudentTexts(
     overlappingSentences: [],
     isFlagged: false,
   };
+}
+
+/**
+ * 유사도 쌍(Pair) 목록을 그래프 연결 요소(Connected Components) 클러스터로 묶습니다.
+ * 5명이 같은 도입부를 복붙해 10개 쌍이 발생해도 "공통 문장 그룹 #1 (5명)"으로 한눈에 파악할 수 있습니다.
+ */
+export function buildSimilarityClusters(pairs: SimilarityPair[]): SimilarityCluster[] {
+  if (pairs.length === 0) return [];
+
+  const adjacency = new Map<string, Set<string>>();
+  const pairsByMember = new Map<string, SimilarityPair[]>();
+
+  for (const pair of pairs) {
+    if (!adjacency.has(pair.anonIdA)) adjacency.set(pair.anonIdA, new Set());
+    if (!adjacency.has(pair.anonIdB)) adjacency.set(pair.anonIdB, new Set());
+    adjacency.get(pair.anonIdA)!.add(pair.anonIdB);
+    adjacency.get(pair.anonIdB)!.add(pair.anonIdA);
+
+    if (!pairsByMember.has(pair.anonIdA)) pairsByMember.set(pair.anonIdA, []);
+    if (!pairsByMember.has(pair.anonIdB)) pairsByMember.set(pair.anonIdB, []);
+    pairsByMember.get(pair.anonIdA)!.push(pair);
+    pairsByMember.get(pair.anonIdB)!.push(pair);
+  }
+
+  const visited = new Set<string>();
+  const clusters: SimilarityCluster[] = [];
+
+  for (const node of adjacency.keys()) {
+    if (visited.has(node)) continue;
+    const queue = [node];
+    visited.add(node);
+    const members: string[] = [];
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      members.push(curr);
+      for (const next of adjacency.get(curr) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+
+    members.sort((a, b) => a.localeCompare(b, 'ko'));
+    const memberSet = new Set(members);
+    const clusterPairs = pairs.filter(
+      (p) => memberSet.has(p.anonIdA) && memberSet.has(p.anonIdB)
+    );
+    const sharedSentenceMap = new Map<string, string>();
+    let maxScore = 0;
+
+    for (const p of clusterPairs) {
+      if (p.overallScore > maxScore) maxScore = p.overallScore;
+      if (p.maxSentenceScore > maxScore) maxScore = p.maxSentenceScore;
+      for (const ov of p.overlappingSentences) {
+        const norm = normalizeForTrigram(ov.sentenceA);
+        if (!sharedSentenceMap.has(norm)) {
+          sharedSentenceMap.set(norm, ov.sentenceA);
+        }
+      }
+    }
+
+    clusters.push({
+      id: `cluster-${clusters.length + 1}`,
+      memberAnonIds: members,
+      pairIds: clusterPairs.map((p) => p.id),
+      maxScore,
+      sharedSentences: Array.from(sharedSentenceMap.values()).slice(0, 5),
+    });
+  }
+
+  clusters.sort(
+    (a, b) => b.memberAnonIds.length - a.memberAnonIds.length || b.maxScore - a.maxScore
+  );
+
+  return clusters.map((c, idx) => ({ ...c, id: `cluster-${idx + 1}` }));
 }

@@ -16,6 +16,8 @@ export interface SchoolLevelPreset {
   maxBytesByLevel: Record<SchoolLevel, number>;
 }
 
+export type EndingPolicy = 'NOMINAL_ONLY' | 'FLEXIBLE';
+
 export interface AuditConfig {
   schoolLevel: SchoolLevel;
   sectionId: NeisSectionId;
@@ -24,6 +26,8 @@ export interface AuditConfig {
   subjectOrTitle: string;
   reviewerName: string;
   peerReviewerName?: string;
+  schoolName?: string;
+  endingPolicy?: EndingPolicy;
 }
 
 export interface RosterEntry {
@@ -58,6 +62,7 @@ export type ForbiddenCategory =
   | 'EXTERNAL_AWARD'
   | 'UNIVERSITY_BRAND'
   | 'RANK_PAPER_PATENT'
+  | 'SECTION_POLICY'
   | 'CUSTOM_RULE';
 
 export interface RegexMatch {
@@ -70,6 +75,7 @@ export interface RegexMatch {
   end: number;
   reason: string;
   policyReference: string;
+  suggestedReplacement?: string;
 }
 
 export interface EndingViolation {
@@ -101,7 +107,11 @@ export interface TypoIssue {
 
 export interface QualityHeuristicIssue {
   id: string;
-  kind: 'UNDER_LENGTH' | 'ABSTRACT_OVERUSE' | 'REPETITIVE_ENDING';
+  kind:
+    | 'UNDER_LENGTH'
+    | 'ABSTRACT_OVERUSE'
+    | 'REPETITIVE_ENDING'
+    | 'NEGATIVE_WITHOUT_GROWTH';
   title: string;
   reason: string;
 }
@@ -129,6 +139,14 @@ export interface SimilarityPair {
   overallScore: number;
   maxSentenceScore: number;
   overlappingSentences: SentenceOverlap[];
+}
+
+export interface SimilarityCluster {
+  id: string;
+  memberAnonIds: string[];
+  pairIds: string[];
+  maxScore: number;
+  sharedSentences: string[];
 }
 
 export type AiSeverity = 'CRITICAL' | 'WARNING' | 'STYLE';
@@ -164,6 +182,7 @@ export interface PeerReviewComment {
   note: string;
   approved: boolean;
   updatedAt: string;
+  suggestedText?: string;
 }
 
 export interface PeerReviewPackage {
@@ -199,6 +218,17 @@ export interface DraftAutoSaveSnapshot {
   peerCommentsByAnonId: Record<string, PeerReviewComment>;
 }
 
+export type RewriteMode = 'MINIMAL_FIX' | 'BYTE_COMPRESS' | 'STYLE_VARIATION';
+
+export interface RewriteIntegrityReport {
+  passed: boolean;
+  warnings: string[];
+  addedEntities: string[];
+  remainingForbiddenCount: number;
+  exceedsByteLimit: boolean;
+  shrinkRatioPct: number;
+}
+
 export interface RewriteSuggestion {
   anonId: string;
   originalText: string;
@@ -209,6 +239,8 @@ export interface RewriteSuggestion {
   changeSummary: string[];
   generatedBy: 'AI' | 'LOCAL';
   generatedAt: string;
+  rewriteMode?: RewriteMode;
+  integrityReport?: RewriteIntegrityReport;
 }
 
 export interface StudentRecordRow {
@@ -223,11 +255,22 @@ export interface StudentRecordRow {
   resolved: boolean;
 }
 
+export type CustomRuleKind = 'FORBIDDEN' | 'ALLOWLIST' | 'COMMON_ACTIVITY';
+
 export interface CustomForbiddenTerm {
   id: string;
   keyword: string;
   reason: string;
   createdAt: string;
+  kind?: CustomRuleKind;
+  replacement?: string;
+}
+
+export interface SchoolRulePack {
+  schemaVersion: 'neis-audit-rulepack-v1';
+  exportedAt: string;
+  schoolName?: string;
+  terms: CustomForbiddenTerm[];
 }
 
 export interface QualityStatsReport {
@@ -255,6 +298,8 @@ export interface AuditCheckpointState {
   sessionId: string;
   updatedAt: string;
   config: AuditConfig;
+  datasetFingerprint?: string;
+  auditedTextHashByAnonId?: Record<string, string>;
   completedAnonIds: string[];
   findingsByAnonId: Record<string, AiAuditFinding[]>;
   qualityStats: QualityStatsReport | null;

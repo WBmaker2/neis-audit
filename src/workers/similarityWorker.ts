@@ -7,6 +7,7 @@ import type { SimilarityPair } from '../types/neisAudit';
 export interface SimilarityWorkerRequest {
   requestId: number;
   records: SimilarityInputRecord[];
+  excludedPhrases?: string[];
 }
 
 export interface SimilarityWorkerResponse {
@@ -15,8 +16,8 @@ export interface SimilarityWorkerResponse {
 }
 
 self.onmessage = (event: MessageEvent<SimilarityWorkerRequest>) => {
-  const { requestId, records } = event.data;
-  const pairs = computeSimilarityMatrix(records);
+  const { requestId, records, excludedPhrases } = event.data;
+  const pairs = computeSimilarityMatrix(records, { excludedPhrases });
   const response: SimilarityWorkerResponse = {
     requestId,
     pairs,

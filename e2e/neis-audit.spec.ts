@@ -45,9 +45,9 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     await page.keyboard.press('Alt+ArrowDown');
     await expect(page.getByRole('heading', { name: '학생 02' })).toBeVisible();
 
-    // 스크린샷 1: v2.0 업그레이드 메인 2-Pane 워크스페이스
+    // 스크린샷 1: v3.0 업그레이드 메인 2-Pane 워크스페이스
     await page.screenshot({
-      path: '/Users/kimhongnyeon/.gemini/antigravity/brain/c2b2912c-7ede-452b-a98e-36067e1d0f54/screenshot_workspace_v2.png',
+      path: '/Users/kimhongnyeon/.gemini/antigravity/brain/a0411fff-cda4-44fb-9696-b99777cfc3f1/screenshot_workspace_v3.png',
       fullPage: false,
     });
 
@@ -97,7 +97,7 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     expect(peerJsonText).toContain('박교차 교사');
     await peerDialog.getByRole('button', { name: '교차점검 모달 닫기' }).click();
 
-    // 8) NEIS CSV & 자체점검 결과서 .hwpx 다운로드 검증
+    // 8) NEIS CSV, NEIS XLSX & 자체점검 결과서 .hwpx 다운로드 검증
     const csvDownloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: 'NEIS CSV' }).click();
     const csvDownload = await csvDownloadPromise;
@@ -107,6 +107,14 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     expect(csvBuf[2]).toBe(0xbf);
     expect(csvBuf.toString('utf8')).toContain('김민수');
 
+    const xlsxDownloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'NEIS XLSX' }).click();
+    const xlsxDownload = await xlsxDownloadPromise;
+    expect(xlsxDownload.suggestedFilename()).toContain('.xlsx');
+    const xlsxBuf = readFileSync((await xlsxDownload.path())!);
+    expect(xlsxBuf[0]).toBe(0x50);
+    expect(xlsxBuf[1]).toBe(0x4b);
+
     const hwpxDownloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: /자체점검 결과서 \.hwpx/ }).click();
     const hwpxDownload = await hwpxDownloadPromise;
@@ -114,6 +122,24 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     expect(hwpxBuf[0]).toBe(0x50);
     expect(hwpxBuf[1]).toBe(0x4b);
     expect(hwpxBuf[8]).toBe(0x00);
+
+    // 8.5) 중복 그룹 클러스터 모달 & 집중 붙여넣기 & 멀티 워크스페이스 저장 확인
+    await page.getByRole('button', { name: /중복 그룹/ }).click();
+    const clusterDialog = page.locator('dialog[open]');
+    await expect(clusterDialog).toBeVisible();
+    await clusterDialog.getByRole('button', { name: '중복 클러스터 닫기' }).click();
+
+    await page.getByRole('button', { name: '집중 붙여넣기' }).click();
+    const focusDialog = page.locator('dialog[open]');
+    await expect(focusDialog).toBeVisible();
+    await focusDialog.getByRole('button', { name: '집중 붙여넣기 닫기' }).click();
+
+    await page.getByRole('button', { name: /워크스페이스/ }).click();
+    const wsDialog = page.locator('dialog[open]');
+    await expect(wsDialog).toBeVisible();
+    await wsDialog.getByRole('button', { name: '현재 세션 저장' }).click();
+    await expect(wsDialog.getByText(/저장된 익명 워크스페이스 \(1개\)/)).toBeVisible();
+    await wsDialog.getByRole('button', { name: '워크스페이스 보관함 닫기' }).click();
 
     // 9) 500ms 디바운스 익명 자동저장 대기 후 새로고침 → 익명 편집본 복구 배너 검증
     await page.waitForTimeout(700);

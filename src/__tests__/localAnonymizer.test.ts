@@ -58,4 +58,30 @@ describe('localAnonymizer (Zero-PII 로컬 익명화 게이트)', () => {
     expect(maskedText).not.toContain('080101-3123456');
     expect(maskedCount).toBe(4);
   });
+
+  it('일반명사형 2자 실명("지원", "민주")은 일반 문맥을 훼손하지 않고 호칭·조사 문맥에서만 치환하며, 이메일·생년월일·학교명도 마스킹한다', () => {
+    const { rosterMap } = anonymizeImportedRows(
+      [
+        { studentName: '지원', studentId: '10101', draftText: '초안' },
+        { studentName: '민주', studentId: '10102', draftText: '초안' },
+      ],
+      1500
+    );
+
+    const sample =
+      '지원 학생은 진로 지원 프로그램과 민주 시민 토론에 참여함. 민주가 한국중학교(2011.04.12, test@school.kr) 활동 소감을 발표함.';
+    const { maskedText, maskedCount } = maskTextForAi(sample, rosterMap, {
+      schoolName: '한국중학교',
+    });
+
+    expect(maskedText).toContain('[학생] 학생은');
+    expect(maskedText).toContain('진로 지원 프로그램');
+    expect(maskedText).toContain('민주 시민 토론');
+    expect(maskedText).toContain('[학생]가');
+    expect(maskedText).toContain('[학교]');
+    expect(maskedText).toContain('[생년월일]');
+    expect(maskedText).toContain('[이메일]');
+    expect(maskedCount).toBe(5);
+    expect(() => assertNoPiiInPayload(maskedText, rosterMap, { schoolName: '한국중학교' })).not.toThrow();
+  });
 });

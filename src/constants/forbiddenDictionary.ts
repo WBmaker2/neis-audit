@@ -13,6 +13,7 @@ export const FORBIDDEN_CATEGORY_LABELS: Record<ForbiddenCategory, string> = {
   EXTERNAL_AWARD: '교외상·교외대회',
   UNIVERSITY_BRAND: '특정 대학·기관·상호명',
   RANK_PAPER_PATENT: '석차·소논문·특허',
+  SECTION_POLICY: '학교급·영역 기재요령',
   CUSTOM_RULE: '교내 커스텀 금지어',
 };
 

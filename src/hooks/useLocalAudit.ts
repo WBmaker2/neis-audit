@@ -5,14 +5,19 @@ import type {
   CustomForbiddenTerm,
   DismissedFinding,
   LocalAuditFlags,
+  SimilarityCluster,
   SimilarityPair,
   StudentRecordRow,
 } from '../types/neisAudit';
 import {
-  makeFindingKey,
+  type LocalAuditPolicyOptions,
   runLocalAudit,
 } from '../services/local/forbiddenRuleEngine';
-import { computeSimilarityMatrix } from '../services/local/similarityMatrix';
+import { getActiveStudentFindings } from '../services/local/auditSelectors';
+import {
+  buildSimilarityClusters,
+  computeSimilarityMatrix,
+} from '../services/local/similarityMatrix';
 import type {
   SimilarityWorkerRequest,
   SimilarityWorkerResponse,
@@ -22,6 +27,7 @@ export interface LocalAuditComputation {
   localFlagsByAnonId: Record<string, LocalAuditFlags>;
   similarityPairs: SimilarityPair[];
   similarityPairsByAnonId: Record<string, SimilarityPair[]>;
+  similarityClusters: SimilarityCluster[];
   isComputingSimilarity: boolean;
   dismissedKeySet: Set<string>;
   classMedianBytes: number;
@@ -30,15 +36,17 @@ export interface LocalAuditComputation {
 
 /**
  * Layer 1 실시간 로컬 감사 훅:
- * - 학생 초안, 바이트 상한, 커스텀 금지어, 예외 승인(Allowlist) 변경 시 즉시 재계산
- * - 학생 간 3-gram 유사도 매트릭스는 Web Worker로 비동기 오프로드(150명 편집 시 60FPS 유지)
+ * - 학생 단위 증분 캐싱(Per-Record Memoization)으로 150~300명 중 1명 수정 시 해당 학생만 재계산
+ * - 초·중·고 학교급·영역·어미 정책과 교내 허용어/순화어/공통 활동 문구 예외를 실시간 반영
+ * - 학생 간 3-gram 유사도 매트릭스는 Web Worker로 비동기 오프로드 + 클러스터링 제공
  */
 export function useLocalAudit(
   records: StudentRecordRow[],
   maxBytes: number,
   customTerms: CustomForbiddenTerm[],
   aiFindingsByAnonId: Record<string, AiAuditFinding[]>,
-  dismissedFindings: DismissedFinding[] = []
+  dismissedFindings: DismissedFinding[] = [],
+  policyOptions: LocalAuditPolicyOptions = {}
 ): LocalAuditComputation {
   const dismissedKeySet = useMemo(
     () => new Set(dismissedFindings.map((d) => d.findingKey)),
@@ -55,20 +63,73 @@ export function useLocalAudit(
       : sorted[mid];
   }, [records]);
 
-  const localFlagsByAnonId = useMemo(() => {
-    const map: Record<string, LocalAuditFlags> = {};
-    for (const rec of records) {
-      map[rec.anonId] = runLocalAudit(
-        rec.editedText,
-        maxBytes,
-        customTerms,
-        classMedianBytes
-      );
-    }
-    return map;
-  }, [records, maxBytes, customTerms, classMedianBytes]);
+  const customTermsSignature = useMemo(
+    () =>
+      customTerms
+        .map((t) => `${t.id}:${t.kind ?? 'FORBIDDEN'}:${t.keyword}:${t.replacement ?? ''}:${t.reason}`)
+        .join('|'),
+    [customTerms]
+  );
 
-  // Web Worker 기반 유사도 매트릭스 비동기 계산 (소규모는 즉시 동기 계산, 대규모는 Worker 오프로드)
+  const policySignature = `${policyOptions.schoolLevel ?? 'HIGH'}:${policyOptions.sectionId ?? 'SUBJECT_DETAIL'}:${policyOptions.endingPolicy ?? 'NOMINAL_ONLY'}`;
+
+  const excludedPhrases = useMemo(
+    () =>
+      customTerms
+        .filter((t) => t.kind === 'COMMON_ACTIVITY' && t.keyword.trim().length >= 6)
+        .map((t) => t.keyword.trim()),
+    [customTerms]
+  );
+
+  const excludedPhrasesSig = useMemo(() => excludedPhrases.join('\u0003'), [excludedPhrases]);
+
+  // 학생별 증분 캐시: 편집 중인 1명만 runLocalAudit 재실행하고 나머지는 캐시 히트 반환
+  const auditCacheRef = useRef<Map<string, { sig: string; flags: LocalAuditFlags }>>(new Map());
+
+  const localFlagsByAnonId = useMemo(() => {
+    const cache = auditCacheRef.current;
+    const map: Record<string, LocalAuditFlags> = {};
+    const activeIds = new Set<string>();
+
+    for (const rec of records) {
+      activeIds.add(rec.anonId);
+      const sig = `${maxBytes}\u0002${classMedianBytes}\u0002${policySignature}\u0002${customTermsSignature}\u0002${rec.editedText}`;
+      const cached = cache.get(rec.anonId);
+      if (cached && cached.sig === sig) {
+        map[rec.anonId] = cached.flags;
+      } else {
+        const computed = runLocalAudit(
+          rec.editedText,
+          maxBytes,
+          customTerms,
+          classMedianBytes,
+          policyOptions
+        );
+        cache.set(rec.anonId, { sig, flags: computed });
+        map[rec.anonId] = computed;
+      }
+    }
+
+    if (cache.size > activeIds.size) {
+      for (const key of cache.keys()) {
+        if (!activeIds.has(key)) {
+          cache.delete(key);
+        }
+      }
+    }
+
+    return map;
+  }, [
+    records,
+    maxBytes,
+    customTerms,
+    customTermsSignature,
+    classMedianBytes,
+    policySignature,
+    policyOptions,
+  ]);
+
+  // Web Worker 기반 유사도 매트릭스 비동기 계산
   const [similarityPairs, setSimilarityPairs] = useState<SimilarityPair[]>([]);
   const [isComputingSimilarity, setIsComputingSimilarity] = useState(false);
   const workerRef = useRef<Worker | null>(null);
@@ -114,14 +175,12 @@ export function useLocalAudit(
 
     const input = records.map((r) => ({ anonId: r.anonId, text: r.editedText }));
 
-    // 40명 이하이거나 Worker 미지원 시 즉시 동기 계산 (0.01초 미만)
     if (!workerRef.current || records.length <= 40) {
-      setSimilarityPairs(computeSimilarityMatrix(input));
+      setSimilarityPairs(computeSimilarityMatrix(input, { excludedPhrases }));
       setIsComputingSimilarity(false);
       return;
     }
 
-    // 40명 초과 대규모 데이터셋은 180ms 디바운스 후 Web Worker에서 비동기 계산
     setIsComputingSimilarity(true);
     const nextReqId = reqIdRef.current + 1;
     reqIdRef.current = nextReqId;
@@ -129,20 +188,21 @@ export function useLocalAudit(
     const timer = setTimeout(() => {
       const worker = workerRef.current;
       if (!worker) {
-        setSimilarityPairs(computeSimilarityMatrix(input));
+        setSimilarityPairs(computeSimilarityMatrix(input, { excludedPhrases }));
         setIsComputingSimilarity(false);
         return;
       }
       const payload: SimilarityWorkerRequest = {
         requestId: nextReqId,
         records: input,
+        excludedPhrases,
       };
       worker.postMessage(payload);
     }, 180);
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [textFingerprint, records.length]);
+  }, [textFingerprint, records.length, excludedPhrasesSig]);
 
   const similarityPairsByAnonId = useMemo(() => {
     const map: Record<string, SimilarityPair[]> = {};
@@ -155,6 +215,11 @@ export function useLocalAudit(
     return map;
   }, [similarityPairs]);
 
+  const similarityClusters = useMemo(
+    () => buildSimilarityClusters(similarityPairs),
+    [similarityPairs]
+  );
+
   const kpiSummary = useMemo<AuditKpiSummary>(() => {
     let forbiddenCount = 0;
     let contextIssueCount = 0;
@@ -165,45 +230,22 @@ export function useLocalAudit(
     let unresolvedIssueStudents = 0;
 
     for (const rec of records) {
-      const lf = localFlagsByAnonId[rec.anonId];
-      const af = aiFindingsByAnonId[rec.anonId] ?? [];
-      const simList = similarityPairsByAnonId[rec.anonId] ?? [];
-
-      const activeRegex = (lf?.regexMatches ?? []).filter(
-        (m) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'REGEX', m.matchedText))
-      );
-      const activeAi = af.filter(
-        (f) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'AI', f.quote))
-      );
-      const activeTypos = (lf?.typoIssues ?? []).filter(
-        (t) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'TYPO', t.matchedText))
-      );
-      const activeQuality = (lf?.qualityIssues ?? []).filter(
-        (q) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'QUALITY', q.kind))
+      const active = getActiveStudentFindings(
+        rec.anonId,
+        localFlagsByAnonId[rec.anonId],
+        aiFindingsByAnonId[rec.anonId],
+        similarityPairsByAnonId[rec.anonId],
+        dismissedKeySet
       );
 
-      const regexCnt = activeRegex.length;
-      const endingCnt = lf?.endingViolations.length ?? 0;
-      const specialCnt = lf?.specialCharIssues.length ?? 0;
-      const typoQualCnt = activeTypos.length + activeQuality.length;
-      const isOver = (lf?.overByteAmount ?? 0) > 0;
-
-      forbiddenCount += regexCnt;
-      contextIssueCount += activeAi.length;
-      if (isOver) overByteCount += 1;
-      endingAndFormatCount += endingCnt + specialCnt;
-      typoAndQualityCount += typoQualCnt;
+      forbiddenCount += active.activeRegex.length;
+      contextIssueCount += active.activeAi.length;
+      if (active.isOverByte) overByteCount += 1;
+      endingAndFormatCount += active.endingCount + active.specialCount;
+      typoAndQualityCount += active.activeTypos.length + active.activeQuality.length;
       if (rec.resolved) resolvedCount += 1;
 
-      const hasAnyIssue =
-        regexCnt > 0 ||
-        activeAi.length > 0 ||
-        isOver ||
-        endingCnt > 0 ||
-        specialCnt > 0 ||
-        typoQualCnt > 0 ||
-        simList.length > 0;
-      if (hasAnyIssue && !rec.resolved) {
+      if (active.hasAnyIssue && !rec.resolved) {
         unresolvedIssueStudents += 1;
       }
     }
@@ -234,6 +276,7 @@ export function useLocalAudit(
     localFlagsByAnonId,
     similarityPairs,
     similarityPairsByAnonId,
+    similarityClusters,
     isComputingSimilarity,
     dismissedKeySet,
     classMedianBytes,

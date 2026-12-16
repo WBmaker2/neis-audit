@@ -170,7 +170,9 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
       { text: dateFormatted, width: 14495, charPrId: 0, paraPrId: 0, borderFillId: 2 },
       { text: '학교급 · 점검 영역', width: 10000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
       {
-        text: `${schoolLabel} / ${config.sectionName}`,
+        text: `${schoolLabel} / ${config.sectionName} (${
+          config.endingPolicy === 'FLEXIBLE' ? '유연 어미' : '명사형 어미'
+        })`,
         width: 14095,
         charPrId: 0,
         paraPrId: 0,
@@ -235,6 +237,52 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
     makeStatRow('맞춤법·단골 오타 및 분량·문체 품질 유의', typoQualityStat, '건'),
   ];
   const summaryTable = makeTable(102, summaryRows);
+
+  // 2-1. 바이트 활용 구간 분포 표 (학업성적관리위원회 분량 균형 증빙용)
+  let overLimitBucket = 0;
+  let nearLimitBucket = 0;
+  let balancedBucket = 0;
+  let shortBucket = 0;
+  for (const rec of records) {
+    const ratio = config.maxBytes > 0 ? rec.byteCount / config.maxBytes : 0;
+    if (rec.byteCount > config.maxBytes) overLimitBucket += 1;
+    else if (ratio >= 0.9) nearLimitBucket += 1;
+    else if (ratio >= 0.5) balancedBucket += 1;
+    else shortBucket += 1;
+  }
+  const totalCntSafe = Math.max(1, records.length);
+  const byteDistTable = makeTable(106, [
+    [
+      { text: '바이트 활용 구간', width: 18190, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      { text: '해당 학생 수', width: 10000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      { text: '비율', width: 10000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      { text: '점검 권고', width: 10000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+    ],
+    [
+      { text: `상한 초과 (>${config.maxBytes.toLocaleString()}B)`, width: 18190, charPrId: 0, paraPrId: 0, borderFillId: 2 },
+      { text: `${overLimitBucket}명`, width: 10000, charPrId: overLimitBucket > 0 ? 4 : 7, paraPrId: 1, borderFillId: 2 },
+      { text: `${((overLimitBucket / totalCntSafe) * 100).toFixed(1)}%`, width: 10000, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+      { text: overLimitBucket > 0 ? '필수 압축' : '이상 없음', width: 10000, charPrId: overLimitBucket > 0 ? 4 : 7, paraPrId: 1, borderFillId: 2 },
+    ],
+    [
+      { text: '상한 임박 (90% ~ 100%)', width: 18190, charPrId: 0, paraPrId: 0, borderFillId: 2 },
+      { text: `${nearLimitBucket}명`, width: 10000, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+      { text: `${((nearLimitBucket / totalCntSafe) * 100).toFixed(1)}%`, width: 10000, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+      { text: '입력 가능', width: 10000, charPrId: 7, paraPrId: 1, borderFillId: 2 },
+    ],
+    [
+      { text: '적정 분량 (50% ~ 89%)', width: 18190, charPrId: 0, paraPrId: 0, borderFillId: 2 },
+      { text: `${balancedBucket}명`, width: 10000, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+      { text: `${((balancedBucket / totalCntSafe) * 100).toFixed(1)}%`, width: 10000, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+      { text: '적정', width: 10000, charPrId: 7, paraPrId: 1, borderFillId: 2 },
+    ],
+    [
+      { text: '분량 과소 (50% 미만)', width: 18190, charPrId: 0, paraPrId: 0, borderFillId: 2 },
+      { text: `${shortBucket}명`, width: 10000, charPrId: shortBucket > 0 ? 5 : 0, paraPrId: 1, borderFillId: 2 },
+      { text: `${((shortBucket / totalCntSafe) * 100).toFixed(1)}%`, width: 10000, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+      { text: shortBucket > 0 ? '관찰 보강 검토' : '양호', width: 10000, charPrId: 0, paraPrId: 1, borderFillId: 2 },
+    ],
+  ]);
 
   // 3. 주요 보완·확인 사례 표 (익명 번호 기준, 최대 20건)
   const caseRows: TableCellSpec[][] = [
@@ -376,6 +424,51 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
     nextSectionNum += 1;
   }
 
+  // 교차점검자 의견 및 수정 제안 증빙 표 (있을 경우)
+  const activePeerEntries = Object.values(peerCommentsByAnonId).filter(
+    (c) => c.approved || c.note.trim().length > 0 || Boolean(c.suggestedText?.trim())
+  );
+  let peerReviewXml = '';
+  if (activePeerEntries.length > 0) {
+    const peerRows: TableCellSpec[][] = [
+      [
+        { text: '익명 번호', width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+        { text: '2차 확인', width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+        { text: '교차점검 의견', width: 23190, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+        { text: '수정 제안 첨부', width: 12000, charPrId: 3, paraPrId: 1, borderFillId: 3 },
+      ],
+      ...activePeerEntries.slice(0, 20).map((c) => [
+        { text: c.anonId, width: 6500, charPrId: 3, paraPrId: 1, borderFillId: 2 },
+        {
+          text: c.approved ? '확인 완료' : '검토 중',
+          width: 6500,
+          charPrId: c.approved ? 7 : 5,
+          paraPrId: 1,
+          borderFillId: c.approved ? 5 : 2,
+        },
+        {
+          text: c.note.trim() || '(별도 메모 없음)',
+          width: 23190,
+          charPrId: 0,
+          paraPrId: 0,
+          borderFillId: 2,
+        },
+        {
+          text: c.suggestedText?.trim() ? '수정 문구 제안 있음' : '없음',
+          width: 12000,
+          charPrId: c.suggestedText?.trim() ? 3 : 6,
+          paraPrId: 1,
+          borderFillId: 2,
+        },
+      ]),
+    ];
+    peerReviewXml = [
+      makeParagraph(`${nextSectionNum}. 동료 교차점검 의견 및 2차 확인 증빙 내역`, 2, 2, 240),
+      makeTable(107, peerRows),
+    ].join('\n');
+    nextSectionNum += 1;
+  }
+
   // AI 통계 검산 요약 (있을 경우)
   let aiSummaryXml = '';
   if (qualityStats) {
@@ -461,12 +554,14 @@ export function buildReportSectionXml(input: AuditReportHwpxInput): string {
 ${makeParagraph('※ 본 문서는 개인정보 보호(Zero-PII) 원칙에 따라 학생 실명·학번을 제외하고 익명 번호 기준으로 작성되었습니다.', 1, 6, 2)}
 ${makeParagraph('1. 점검 개요', 2, 2, 3)}
 ${overviewTable}
-${makeParagraph('2. 유형별 적발 및 보완 조치 현황', 2, 2, 4)}
+${makeParagraph('2. 유형별 적발 및 보완 조치 현황 · 바이트 활용 분포', 2, 2, 4)}
 ${summaryTable}
+${byteDistTable}
 ${makeParagraph('3. 주요 보완·확인 사례 (익명 번호 기준) 및 문장 중복 점검', 2, 2, 5)}
 ${casesTable}
 ${similarityParagraphs}
 ${dismissedXml}
+${peerReviewXml}
 ${aiSummaryXml}
 ${makeParagraph(`${nextSectionNum}. 자체 점검 및 교차 확인`, 2, 2, 300)}
 ${signTable}

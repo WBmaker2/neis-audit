@@ -1,4 +1,5 @@
 import { SCHOOL_LEVEL_LABELS } from '../../constants/neisPresets';
+import { buildSchoolLevelPromptGuidance } from '../../constants/sectionPolicyRules';
 import {
   batchAuditFindingJsonSchema,
   batchAuditResponseSchema,
@@ -27,6 +28,72 @@ import {
 export const DEFAULT_BATCH_SIZE = 8;
 export const MAX_PARALLEL_BATCHES = 2;
 
+/**
+ * 경량 FNV-1a 32-bit 해시 (수정된 학생 증분 재감사 및 체크포인트 지문 검증용)
+ */
+export function computeTextHash(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function computeDatasetFingerprint(records: StudentRecordRow[]): string {
+  const sample = records
+    .slice(0, 15)
+    .map((r) => `${r.anonId}:${computeTextHash(r.originalText)}`)
+    .join('|');
+  return `${records.length}-${computeTextHash(sample)}`;
+}
+
+export interface AiAuditCostEstimate {
+  studentCount: number;
+  batchCount: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  estimatedSeconds: number;
+  estimatedCostKrw: number;
+}
+
+/**
+ * Gemini 3.5 Flash-Lite 기준 배치 감사 실행 전 토큰·시간·비용 사전 추정치
+ */
+export function estimateAiAuditCost(records: StudentRecordRow[]): AiAuditCostEstimate {
+  const studentCount = records.length;
+  if (studentCount === 0) {
+    return {
+      studentCount: 0,
+      batchCount: 0,
+      estimatedInputTokens: 0,
+      estimatedOutputTokens: 0,
+      estimatedSeconds: 0,
+      estimatedCostKrw: 0,
+    };
+  }
+
+  const batchCount = Math.ceil(studentCount / DEFAULT_BATCH_SIZE);
+  const totalChars = records.reduce((acc, r) => acc + r.editedText.length, 0);
+  // 한국어 1자 ≈ 0.85~1.1 토큰 + 배치별 시스템·프롬프트 오버헤드 약 420 토큰
+  const estimatedInputTokens = Math.round(totalChars * 1.05) + batchCount * 420 + 600;
+  const estimatedOutputTokens = studentCount * 110 + 450;
+  // Flash-Lite 대략 단가 기준 보수적 안내치 (원화 환산 참고용)
+  const estimatedUsd =
+    (estimatedInputTokens / 1_000_000) * 0.1 + (estimatedOutputTokens / 1_000_000) * 0.4;
+  const estimatedCostKrw = Math.max(1, Math.round(estimatedUsd * 1400));
+  const estimatedSeconds = Math.max(3, Math.ceil((batchCount / MAX_PARALLEL_BATCHES) * 2.8) + 3);
+
+  return {
+    studentCount,
+    batchCount,
+    estimatedInputTokens,
+    estimatedOutputTokens,
+    estimatedSeconds,
+    estimatedCostKrw,
+  };
+}
+
 export interface BatchAuditProgress {
   phase: 'STAGE1_BATCH' | 'STAGE3_STATS';
   completedBatches: number;
@@ -46,17 +113,21 @@ export interface RunBatchAuditOptions {
   similarityPairs: SimilarityPair[];
   existingCompletedAnonIds?: string[];
   existingFindingsByAnonId?: Record<string, AiAuditFinding[]>;
+  existingAuditedHashes?: Record<string, string>;
+  targetAnonIds?: string[];
   signal?: AbortSignal;
   onProgress?: (progress: BatchAuditProgress) => void;
   onBatchComplete?: (
     batchAnonIds: string[],
-    findingsByAnonId: Record<string, AiAuditFinding[]>
+    findingsByAnonId: Record<string, AiAuditFinding[]>,
+    auditedTextHashByAnonId: Record<string, string>
   ) => void;
 }
 
 export interface RunBatchAuditResult {
   findingsByAnonId: Record<string, AiAuditFinding[]>;
   completedAnonIds: string[];
+  auditedTextHashByAnonId: Record<string, string>;
   qualityStats: QualityStatsReport | null;
 }
 
@@ -70,12 +141,15 @@ function buildStage1Input(
   anonymizedBatch: Array<{ anonId: string; text: string }>
 ): string {
   const schoolLabel = SCHOOL_LEVEL_LABELS[config.schoolLevel];
+  const levelGuidance = buildSchoolLevelPromptGuidance(config.schoolLevel, config.sectionId);
   return `학교급: ${schoolLabel} / 영역: ${config.sectionName} (상한 ${config.maxBytes} Bytes)
+${levelGuidance}
+
 아래 익명 처리된 학생별 학교생활기록부 초안을 교육부 「학교생활기록부 기재요령」 기준으로 정밀 감사해 JSON으로 반환해줘.
 특히 정규식으로 잡기 어려운 아래 5가지 문맥 위반을 집중 탐지해줘:
 1. PARENT_INFO: 부모·친인척의 직업 및 사회·경제적 지위 간접 암시 (예: "어머니가 운영하시는...", "아버지께서 원장으로 운영하시는 병원", "부모님 회사")
 2. EXTERNAL_ACTIVITY: 학교 밖 사교육·학원·과외·외부 경시대회·사설 영재원·특정 대학/기관 우회 기재
-3. FORBIDDEN_CONTEXT: 소논문 투고, 특허/지식재산권 출원, 석차·등급 직접 언급, 공인어학시험, 도서명·저자명 부적절 기재
+3. FORBIDDEN_CONTEXT: 소논문 투고, 특허/지식재산권 출원, 석차·등급·시험 원점수 직접 언급, 공인어학시험, 자율동아리/청소년단체(고교), 도서명·저자명 부적절 기재
 4. NEGATIVE_TONE: 교육적으로 부적절한 부정적 단정 표현 (변화 가능성이나 지도 계획 없이 낙인찍는 표현, 예: "향상을 기대하기 어려움", "상습적으로 누락")
 5. GRAMMAR: 명백한 비문·맞춤법 오류·주어-서술어 호응 오류
 
@@ -102,19 +176,27 @@ export async function runStage1AndStage3Audit(
     onBatchComplete,
   } = options;
 
+  const datasetFingerprint = computeDatasetFingerprint(records);
   const completedSet = new Set<string>(options.existingCompletedAnonIds ?? []);
   const findingsByAnonId: Record<string, AiAuditFinding[]> = {
     ...(options.existingFindingsByAnonId ?? {}),
   };
+  const auditedTextHashByAnonId: Record<string, string> = {
+    ...(options.existingAuditedHashes ?? {}),
+  };
 
-  // 미완료 학생만 배치로 분할
-  const pendingRecords = records.filter((rec) => !completedSet.has(rec.anonId));
+  // 증분 재감사(targetAnonIds)가 지정된 경우 해당 학생만 대상으로 선정
+  const targetSet = options.targetAnonIds ? new Set(options.targetAnonIds) : null;
+  const pendingRecords = targetSet
+    ? records.filter((rec) => targetSet.has(rec.anonId))
+    : records.filter((rec) => !completedSet.has(rec.anonId));
+
   const batches: StudentRecordRow[][] = [];
   for (let i = 0; i < pendingRecords.length; i += DEFAULT_BATCH_SIZE) {
     batches.push(pendingRecords.slice(i, i + DEFAULT_BATCH_SIZE));
   }
 
-  const alreadyDoneBatches = Math.ceil(completedSet.size / DEFAULT_BATCH_SIZE);
+  const alreadyDoneBatches = targetSet ? 0 : Math.ceil(completedSet.size / DEFAULT_BATCH_SIZE);
   const totalBatches = alreadyDoneBatches + batches.length;
   let completedBatches = alreadyDoneBatches;
   let rateLimitFallbackActive = false;
@@ -122,9 +204,10 @@ export async function runStage1AndStage3Audit(
   const processBatch = async (batch: StudentRecordRow[], batchNumber: number): Promise<void> => {
     if (signal?.aborted) throw new AuditAbortedError();
 
-    // 전송 직전 본문 실명 재마스킹 및 Zero-PII 단언 검증
+    // 전송 직전 본문 실명·학교명 재마스킹 및 Zero-PII 단언 검증
+    const maskOpts = { schoolName: config.schoolName };
     const anonymizedBatch = batch.map((rec) => {
-      const { maskedText } = maskTextForAi(rec.editedText, rosterMap);
+      const { maskedText } = maskTextForAi(rec.editedText, rosterMap, maskOpts);
       return {
         anonId: rec.anonId,
         text: maskedText,
@@ -132,7 +215,7 @@ export async function runStage1AndStage3Audit(
     });
 
     const inputPrompt = buildStage1Input(config, anonymizedBatch);
-    assertNoPiiInPayload(inputPrompt, rosterMap);
+    assertNoPiiInPayload(inputPrompt, rosterMap, maskOpts);
 
     const response = await callGeminiInteraction({
       apiKey,
@@ -184,14 +267,17 @@ export async function runStage1AndStage3Audit(
       ];
     });
 
-    for (const anonId of batchAnonIds) {
-      completedSet.add(anonId);
+    for (const rec of batch) {
+      completedSet.add(rec.anonId);
+      auditedTextHashByAnonId[rec.anonId] = computeTextHash(rec.editedText);
     }
     completedBatches += 1;
 
     await saveAuditCheckpoint({
       updatedAt: new Date().toISOString(),
       config,
+      datasetFingerprint,
+      auditedTextHashByAnonId: { ...auditedTextHashByAnonId },
       completedAnonIds: Array.from(completedSet),
       findingsByAnonId,
       qualityStats: null,
@@ -199,7 +285,7 @@ export async function runStage1AndStage3Audit(
       completedBatches,
     });
 
-    onBatchComplete?.(batchAnonIds, { ...findingsByAnonId });
+    onBatchComplete?.(batchAnonIds, { ...findingsByAnonId }, { ...auditedTextHashByAnonId });
     onProgress?.({
       phase: 'STAGE1_BATCH',
       completedBatches,
@@ -260,6 +346,8 @@ export async function runStage1AndStage3Audit(
   await saveAuditCheckpoint({
     updatedAt: new Date().toISOString(),
     config,
+    datasetFingerprint,
+    auditedTextHashByAnonId: { ...auditedTextHashByAnonId },
     completedAnonIds: Array.from(completedSet),
     findingsByAnonId,
     qualityStats,
@@ -270,6 +358,7 @@ export async function runStage1AndStage3Audit(
   return {
     findingsByAnonId,
     completedAnonIds: Array.from(completedSet),
+    auditedTextHashByAnonId,
     qualityStats,
   };
 }
@@ -320,7 +409,7 @@ export async function runStage3QualityStats(
 데이터:
 ${JSON.stringify({ maxBytes: config.maxBytes, similarityPairCount: similarityPairs.length, students: compactRows })}`;
 
-  assertNoPiiInPayload(summaryInput, rosterMap);
+  assertNoPiiInPayload(summaryInput, rosterMap, { schoolName: config.schoolName });
 
   const response = await callGeminiInteraction({
     apiKey,

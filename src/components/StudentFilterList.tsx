@@ -1,4 +1,3 @@
-import { useMemo } from 'react';
 import {
   CheckCircle2,
   CopyCheck,
@@ -20,11 +19,12 @@ import type {
   StudentFilterKey,
   StudentRecordRow,
 } from '../types/neisAudit';
-import { makeFindingKey } from '../services/local/forbiddenRuleEngine';
+import { getActiveStudentFindings } from '../services/local/auditSelectors';
 import { formatStudentDisplayLabel } from '../services/local/localAnonymizer';
 
 interface StudentFilterListProps {
   records: StudentRecordRow[];
+  filteredRecords: StudentRecordRow[];
   rosterMap: LocalRosterMap;
   maxBytes: number;
   localFlagsByAnonId: Record<string, LocalAuditFlags>;
@@ -55,6 +55,7 @@ const FILTER_OPTIONS: Array<{ key: StudentFilterKey; label: string }> = [
 
 export function StudentFilterList({
   records,
+  filteredRecords,
   rosterMap,
   maxBytes,
   localFlagsByAnonId,
@@ -71,67 +72,6 @@ export function StudentFilterList({
   showRealNames,
   onToggleShowRealNames,
 }: StudentFilterListProps) {
-  const filteredRecords = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return records.filter((rec) => {
-      const lf = localFlagsByAnonId[rec.anonId];
-      const af = (aiFindingsByAnonId[rec.anonId] ?? []).filter(
-        (f) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'AI', f.quote))
-      );
-      const activeRegex = (lf?.regexMatches ?? []).filter(
-        (m) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'REGEX', m.matchedText))
-      );
-      const activeTypos = (lf?.typoIssues ?? []).filter(
-        (t) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'TYPO', t.matchedText))
-      );
-      const activeQuality = (lf?.qualityIssues ?? []).filter(
-        (qi) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'QUALITY', qi.kind))
-      );
-      const sim = similarityPairsByAnonId[rec.anonId] ?? [];
-
-      const hasCritical = activeRegex.length > 0 || af.length > 0;
-      const isOverByte = (lf?.overByteAmount ?? 0) > 0;
-      const hasSim = sim.length > 0;
-      const hasFormatEnding =
-        (lf?.endingViolations.length ?? 0) > 0 ||
-        (lf?.specialCharIssues.length ?? 0) > 0;
-      const hasQualityTypo = activeTypos.length > 0 || activeQuality.length > 0;
-      const hasAnyIssue =
-        hasCritical || isOverByte || hasSim || hasFormatEnding || hasQualityTypo;
-
-      if (activeFilter === 'CRITICAL' && !hasCritical) return false;
-      if (activeFilter === 'OVER_BYTE' && !isOverByte) return false;
-      if (activeFilter === 'SIMILARITY' && !hasSim) return false;
-      if (activeFilter === 'FORMAT_ENDING' && !hasFormatEnding) return false;
-      if (activeFilter === 'QUALITY_TYPO' && !hasQualityTypo) return false;
-      if (activeFilter === 'UNRESOLVED' && (rec.resolved || !hasAnyIssue)) return false;
-      if (activeFilter === 'RESOLVED' && !rec.resolved) return false;
-
-      if (q) {
-        const displayLabel = formatStudentDisplayLabel(
-          rec.anonId,
-          rosterMap,
-          showRealNames
-        ).toLowerCase();
-        const inText = rec.editedText.toLowerCase().includes(q);
-        const inLabel = displayLabel.includes(q);
-        if (!inText && !inLabel) return false;
-      }
-
-      return true;
-    });
-  }, [
-    records,
-    rosterMap,
-    localFlagsByAnonId,
-    aiFindingsByAnonId,
-    similarityPairsByAnonId,
-    dismissedKeySet,
-    activeFilter,
-    searchQuery,
-    showRealNames,
-  ]);
-
   return (
     <aside
       aria-label="학생 점검 목록"
@@ -187,7 +127,9 @@ export function StudentFilterList({
 
       {/* Count header */}
       <div className="flex items-center justify-between border-b border-[#EEF1F6] bg-[#F8FAFC] px-3.5 py-1.5 text-[11px] font-medium text-[#475569]">
-        <span className="tabular-nums">표시 {filteredRecords.length}명 / 전체 {records.length}명</span>
+        <span className="tabular-nums">
+          표시 {filteredRecords.length}명 / 전체 {records.length}명
+        </span>
         <span>{showRealNames ? '로컬 실명 표시 중' : '익명 번호 모드'}</span>
       </div>
 
@@ -199,27 +141,18 @@ export function StudentFilterList({
           </div>
         ) : (
           filteredRecords.map((rec, rowIdx) => {
-            const lf = localFlagsByAnonId[rec.anonId];
-            const af = (aiFindingsByAnonId[rec.anonId] ?? []).filter(
-              (f) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'AI', f.quote))
+            const active = getActiveStudentFindings(
+              rec.anonId,
+              localFlagsByAnonId[rec.anonId],
+              aiFindingsByAnonId[rec.anonId],
+              similarityPairsByAnonId[rec.anonId],
+              dismissedKeySet
             );
-            const activeRegex = (lf?.regexMatches ?? []).filter(
-              (m) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'REGEX', m.matchedText))
-            );
-            const activeTypoQuality =
-              (lf?.typoIssues ?? []).filter(
-                (t) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'TYPO', t.matchedText))
-              ).length +
-              (lf?.qualityIssues ?? []).filter(
-                (qi) => !dismissedKeySet.has(makeFindingKey(rec.anonId, 'QUALITY', qi.kind))
-              ).length;
-            const sim = similarityPairsByAnonId[rec.anonId] ?? [];
             const peerNote = peerCommentsByAnonId[rec.anonId];
 
-            const regexAiCnt = activeRegex.length + af.length;
-            const endingFmtCnt =
-              (lf?.endingViolations.length ?? 0) + (lf?.specialCharIssues.length ?? 0);
-            const isOver = (lf?.overByteAmount ?? 0) > 0;
+            const regexAiCnt = active.activeRegex.length + active.activeAi.length;
+            const endingFmtCnt = active.endingCount + active.specialCount;
+            const activeTypoQuality = active.activeTypos.length + active.activeQuality.length;
             const pct = Math.min(100, Math.round((rec.byteCount / Math.max(1, maxBytes)) * 100));
             const isSelected = rec.anonId === selectedAnonId;
             const label = formatStudentDisplayLabel(rec.anonId, rosterMap, showRealNames);
@@ -231,11 +164,7 @@ export function StudentFilterList({
                 onClick={() => onSelectStudent(rec.anonId)}
                 className={`w-full px-3.5 py-2.5 text-left transition-colors ${
                   rowIdx >= 12 ? 'student-row-deferred' : ''
-                } ${
-                  isSelected
-                    ? 'bg-[#EFF6FF]'
-                    : 'bg-white hover:bg-[#F8FAFC]'
-                }`}
+                } ${isSelected ? 'bg-[#EFF6FF]' : 'bg-white hover:bg-[#F8FAFC]'}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -256,7 +185,7 @@ export function StudentFilterList({
 
                   <span
                     className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums ${
-                      isOver
+                      active.isOverByte
                         ? 'text-[#DC2626]'
                         : rec.byteStatus === 'NEAR_LIMIT'
                           ? 'text-[#D97706]'
@@ -271,7 +200,7 @@ export function StudentFilterList({
                 <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
                   <div
                     className={`h-full rounded-full transition-[width] duration-150 ${
-                      isOver
+                      active.isOverByte
                         ? 'bg-[#DC2626]'
                         : rec.byteStatus === 'NEAR_LIMIT'
                           ? 'bg-[#D97706]'
@@ -289,16 +218,16 @@ export function StudentFilterList({
                       위반 {regexAiCnt}
                     </span>
                   )}
-                  {isOver && (
+                  {active.isOverByte && (
                     <span className="inline-flex items-center gap-0.5 rounded bg-[#FFFBEB] px-1.5 py-0.5 text-[10px] font-semibold text-[#B45309] border border-[#FDE68A] tabular-nums">
                       <Ruler className="h-2.5 w-2.5" />
-                      +{lf.overByteAmount}B
+                      +{active.overByteAmount}B
                     </span>
                   )}
-                  {sim.length > 0 && (
+                  {active.simCount > 0 && (
                     <span className="inline-flex items-center gap-0.5 rounded bg-[#EEF2FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#3730A3] border border-[#C7D2FE] tabular-nums">
                       <CopyCheck className="h-2.5 w-2.5" />
-                      중복 {sim.length}
+                      중복 {active.simCount}
                     </span>
                   )}
                   {endingFmtCnt > 0 && (
@@ -319,15 +248,9 @@ export function StudentFilterList({
                       교차의견
                     </span>
                   )}
-                  {regexAiCnt === 0 &&
-                    !isOver &&
-                    sim.length === 0 &&
-                    endingFmtCnt === 0 &&
-                    activeTypoQuality === 0 && (
-                      <span className="text-[10px] font-medium text-[#059669]">
-                        1차 이상 없음
-                      </span>
-                    )}
+                  {!active.hasAnyIssue && (
+                    <span className="text-[10px] font-medium text-[#059669]">1차 이상 없음</span>
+                  )}
                 </div>
               </button>
             );

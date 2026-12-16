@@ -3,15 +3,19 @@ import type {
   AiAuditFinding,
   AuditCheckpointState,
   AuditConfig,
+  CustomForbiddenTerm,
   LocalAuditFlags,
   LocalRosterMap,
   QualityStatsReport,
+  RewriteMode,
   RewriteSuggestion,
   SimilarityPair,
   StudentRecordRow,
 } from '../types/neisAudit';
 import {
   type BatchAuditProgress,
+  computeDatasetFingerprint,
+  computeTextHash,
   runStage1AndStage3Audit,
 } from '../services/gemini/auditBatchQueue';
 import { isAbortError } from '../services/gemini/geminiClient';
@@ -31,11 +35,14 @@ export interface UseAiAuditQueueResult {
   errorMessage: string | null;
   aiFindingsByAnonId: Record<string, AiAuditFinding[]>;
   completedAnonIds: string[];
+  auditedTextHashByAnonId: Record<string, string>;
   qualityStats: QualityStatsReport | null;
   savedCheckpoint: AuditCheckpointState | null;
   rewritingAnonId: string | null;
   rewriteByAnonId: Record<string, RewriteSuggestion>;
   rewriteError: string | null;
+  getDirtyAnonIds: (records: StudentRecordRow[]) => string[];
+  isCheckpointCompatible: (records: StudentRecordRow[]) => boolean;
   startOrResumeAudit: (params: {
     apiKey: string;
     config: AuditConfig;
@@ -44,6 +51,7 @@ export interface UseAiAuditQueueResult {
     localFlagsByAnonId: Record<string, LocalAuditFlags>;
     similarityPairs: SimilarityPair[];
     resumeFromCheckpoint?: boolean;
+    targetAnonIds?: string[];
   }) => Promise<void>;
   pauseAudit: () => void;
   resetAiState: () => Promise<void>;
@@ -55,6 +63,8 @@ export interface UseAiAuditQueueResult {
     rosterMap: LocalRosterMap;
     localFlags?: LocalAuditFlags;
     relatedSimilarityPairs?: SimilarityPair[];
+    rewriteMode?: RewriteMode;
+    customTerms?: CustomForbiddenTerm[];
   }) => Promise<void>;
   generateLocalQuickRewrite: (anonId: string, draftText: string, maxBytes: number) => void;
   clearRewriteFor: (anonId: string) => void;
@@ -67,6 +77,7 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [aiFindingsByAnonId, setAiFindingsByAnonId] = useState<Record<string, AiAuditFinding[]>>({});
   const [completedAnonIds, setCompletedAnonIds] = useState<string[]>([]);
+  const [auditedTextHashByAnonId, setAuditedTextHashByAnonId] = useState<Record<string, string>>({});
   const [qualityStats, setQualityStats] = useState<QualityStatsReport | null>(null);
   const [savedCheckpoint, setSavedCheckpoint] = useState<AuditCheckpointState | null>(null);
 
@@ -85,6 +96,28 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
     });
   }, []);
 
+  const getDirtyAnonIds = useCallback(
+    (records: StudentRecordRow[]): string[] => {
+      if (Object.keys(auditedTextHashByAnonId).length === 0) return [];
+      return records
+        .filter((rec) => {
+          const prevHash = auditedTextHashByAnonId[rec.anonId];
+          return prevHash !== undefined && prevHash !== computeTextHash(rec.editedText);
+        })
+        .map((rec) => rec.anonId);
+    },
+    [auditedTextHashByAnonId]
+  );
+
+  const isCheckpointCompatible = useCallback(
+    (records: StudentRecordRow[]): boolean => {
+      if (!savedCheckpoint) return false;
+      if (!savedCheckpoint.datasetFingerprint) return true;
+      return savedCheckpoint.datasetFingerprint === computeDatasetFingerprint(records);
+    },
+    [savedCheckpoint]
+  );
+
   const startOrResumeAudit = useCallback(
     async ({
       apiKey,
@@ -94,6 +127,7 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
       localFlagsByAnonId,
       similarityPairs,
       resumeFromCheckpoint = false,
+      targetAnonIds,
     }: {
       apiKey: string;
       config: AuditConfig;
@@ -102,6 +136,7 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
       localFlagsByAnonId: Record<string, LocalAuditFlags>;
       similarityPairs: SimilarityPair[];
       resumeFromCheckpoint?: boolean;
+      targetAnonIds?: string[];
     }) => {
       if (!apiKey.trim()) {
         setErrorMessage('AI 문맥 감사를 실행하려면 상단에서 Google AI Studio API 키를 입력해 주세요.');
@@ -116,19 +151,33 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
       setQueueStatus('running');
       setErrorMessage(null);
 
-      const baseCompleted = resumeFromCheckpoint
-        ? savedCheckpoint?.completedAnonIds ?? completedAnonIds
-        : [];
-      const baseFindings = resumeFromCheckpoint
-        ? savedCheckpoint?.findingsByAnonId ?? aiFindingsByAnonId
-        : {};
+      const isIncremental = Boolean(targetAnonIds && targetAnonIds.length > 0);
+      const baseCompleted = isIncremental
+        ? completedAnonIds
+        : resumeFromCheckpoint
+          ? savedCheckpoint?.completedAnonIds ?? completedAnonIds
+          : [];
+      const baseFindings = isIncremental
+        ? aiFindingsByAnonId
+        : resumeFromCheckpoint
+          ? savedCheckpoint?.findingsByAnonId ?? aiFindingsByAnonId
+          : {};
+      const baseHashes = isIncremental
+        ? auditedTextHashByAnonId
+        : resumeFromCheckpoint
+          ? savedCheckpoint?.auditedTextHashByAnonId ?? auditedTextHashByAnonId
+          : {};
 
-      if (resumeFromCheckpoint && savedCheckpoint) {
+      if (resumeFromCheckpoint && savedCheckpoint && !isIncremental) {
         setAiFindingsByAnonId(savedCheckpoint.findingsByAnonId);
         setCompletedAnonIds(savedCheckpoint.completedAnonIds);
-      } else if (!resumeFromCheckpoint) {
+        if (savedCheckpoint.auditedTextHashByAnonId) {
+          setAuditedTextHashByAnonId(savedCheckpoint.auditedTextHashByAnonId);
+        }
+      } else if (!resumeFromCheckpoint && !isIncremental) {
         setAiFindingsByAnonId({});
         setCompletedAnonIds([]);
+        setAuditedTextHashByAnonId({});
         setQualityStats(null);
       }
 
@@ -142,16 +191,20 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
           similarityPairs,
           existingCompletedAnonIds: baseCompleted,
           existingFindingsByAnonId: baseFindings,
+          existingAuditedHashes: baseHashes,
+          targetAnonIds,
           signal: controller.signal,
           onProgress: (p) => setProgress(p),
-          onBatchComplete: (batchIds, nextFindings) => {
+          onBatchComplete: (batchIds, nextFindings, nextHashes) => {
             setAiFindingsByAnonId(nextFindings);
             setCompletedAnonIds((prev) => Array.from(new Set([...prev, ...batchIds])));
+            setAuditedTextHashByAnonId(nextHashes);
           },
         });
 
         setAiFindingsByAnonId(result.findingsByAnonId);
         setCompletedAnonIds(result.completedAnonIds);
+        setAuditedTextHashByAnonId(result.auditedTextHashByAnonId);
         setQualityStats(result.qualityStats);
         setSavedCheckpoint(null);
         setQueueStatus('completed');
@@ -169,7 +222,7 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
         if (cp) setSavedCheckpoint(cp);
       }
     },
-    [aiFindingsByAnonId, completedAnonIds, savedCheckpoint]
+    [aiFindingsByAnonId, auditedTextHashByAnonId, completedAnonIds, savedCheckpoint]
   );
 
   const pauseAudit = useCallback(() => {
@@ -183,6 +236,7 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
     setErrorMessage(null);
     setAiFindingsByAnonId({});
     setCompletedAnonIds([]);
+    setAuditedTextHashByAnonId({});
     setQualityStats(null);
     setRewriteByAnonId({});
     setRewriteError(null);
@@ -199,6 +253,8 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
       rosterMap,
       localFlags,
       relatedSimilarityPairs,
+      rewriteMode = 'MINIMAL_FIX',
+      customTerms = [],
     }: {
       apiKey: string;
       anonId: string;
@@ -207,6 +263,8 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
       rosterMap: LocalRosterMap;
       localFlags?: LocalAuditFlags;
       relatedSimilarityPairs?: SimilarityPair[];
+      rewriteMode?: RewriteMode;
+      customTerms?: CustomForbiddenTerm[];
     }) => {
       if (!apiKey.trim()) {
         setRewriteError('AI 최소 수정안 제안을 사용하려면 Google AI Studio API 키를 입력해 주세요.');
@@ -225,6 +283,8 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
           localFlags,
           aiFindings: aiFindingsByAnonId[anonId] ?? [],
           relatedSimilarityPairs,
+          rewriteMode,
+          customTerms,
         });
         setRewriteByAnonId((prev) => ({ ...prev, [anonId]: suggestion }));
       } catch (err) {
@@ -277,11 +337,14 @@ export function useAiAuditQueue(): UseAiAuditQueueResult {
     errorMessage,
     aiFindingsByAnonId,
     completedAnonIds,
+    auditedTextHashByAnonId,
     qualityStats,
     savedCheckpoint,
     rewritingAnonId,
     rewriteByAnonId,
     rewriteError,
+    getDirtyAnonIds,
+    isCheckpointCompatible,
     startOrResumeAudit,
     pauseAudit,
     resetAiState,

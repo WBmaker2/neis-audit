@@ -7,18 +7,31 @@ import {
   isStandardNominalEnding,
 } from '../../constants/forbiddenDictionary';
 import {
+  SECTION_POLICY_RULES,
+  findBuiltinReplacement,
+} from '../../constants/sectionPolicyRules';
+import {
   applyAutoFixableTypos,
   findTypoIssues,
 } from '../../constants/koreanTypoDictionary';
 import type {
   CustomForbiddenTerm,
+  EndingPolicy,
   EndingViolation,
   LocalAuditFlags,
+  NeisSectionId,
   RegexMatch,
+  SchoolLevel,
   SpecialCharIssue,
 } from '../../types/neisAudit';
 import { countNeisBytes } from './neisByteCounter';
 import { evaluateQualityHeuristics } from './qualityHeuristics';
+
+export interface LocalAuditPolicyOptions {
+  schoolLevel?: SchoolLevel;
+  sectionId?: NeisSectionId;
+  endingPolicy?: EndingPolicy;
+}
 
 export interface SentenceSpan {
   text: string;
@@ -108,15 +121,17 @@ export function runLocalAudit(
   text: string,
   maxBytes: number,
   customTerms: CustomForbiddenTerm[] = [],
-  classMedianBytes?: number
+  classMedianBytes?: number,
+  policyOptions: LocalAuditPolicyOptions = {}
 ): LocalAuditFlags {
   const byteInfo = countNeisBytes(text, { maxBytes });
-  const regexMatches = findForbiddenMatches(text, customTerms);
-  const endingViolations = findEndingViolations(text);
+  const regexMatches = findForbiddenMatches(text, customTerms, policyOptions);
+  const endingViolations = findEndingViolations(text, policyOptions.endingPolicy ?? 'NOMINAL_ONLY');
   const specialCharIssues = findSpecialCharIssues(text);
   const typoIssues = findTypoIssues(text);
   const qualityIssues = evaluateQualityHeuristics(text, byteInfo.totalBytes, {
     classMedianBytes,
+    sectionId: policyOptions.sectionId,
   });
 
   return {
@@ -151,10 +166,29 @@ function findAllowlistNoteForSpan(text: string, start: number, end: number): str
 
 export function findForbiddenMatches(
   text: string,
-  customTerms: CustomForbiddenTerm[] = []
+  customTerms: CustomForbiddenTerm[] = [],
+  policyOptions: LocalAuditPolicyOptions = {}
 ): RegexMatch[] {
   const matches: RegexMatch[] = [];
   let seq = 0;
+
+  // 교내 허용어 사전(ALLOWLIST): 정확히 포함되는 스팬은 경고에서 제외
+  const customAllowlist = customTerms
+    .filter((t) => t.kind === 'ALLOWLIST' && t.keyword.trim())
+    .map((t) => t.keyword.trim().toLowerCase());
+
+  const isCustomAllowed = (matchedText: string, start: number, end: number): boolean => {
+    const lowerMatched = matchedText.toLowerCase();
+    for (const allow of customAllowlist) {
+      if (lowerMatched === allow) return true;
+      // 주변 문맥에 허용어 구절이 스팬을 완전히 감싸는 경우
+      const idx = text.toLowerCase().indexOf(allow, Math.max(0, start - allow.length));
+      if (idx >= 0 && idx <= start && idx + allow.length >= end) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   for (const rule of BUILTIN_FORBIDDEN_RULES) {
     const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : `${rule.pattern.flags}g`;
@@ -165,9 +199,11 @@ export function findForbiddenMatches(
         regex.lastIndex += 1;
         continue;
       }
-      seq += 1;
       const start = m.index;
       const end = m.index + m[0].length;
+      if (isCustomAllowed(m[0], start, end)) continue;
+
+      seq += 1;
       const allowlistNote = findAllowlistNoteForSpan(text, start, end);
       matches.push({
         id: `regex-${rule.category}-${seq}`,
@@ -179,11 +215,51 @@ export function findForbiddenMatches(
         end,
         reason: allowlistNote ? `${allowlistNote} (${rule.reason})` : rule.reason,
         policyReference: rule.policyReference,
+        suggestedReplacement: findBuiltinReplacement(m[0]),
       });
     }
   }
 
+  // 초·중·고 학교급 및 영역별 특화 기재요령 규칙
+  if (policyOptions.schoolLevel || policyOptions.sectionId) {
+    const level = policyOptions.schoolLevel ?? 'HIGH';
+    const section = policyOptions.sectionId ?? 'SUBJECT_DETAIL';
+
+    for (const rule of SECTION_POLICY_RULES) {
+      if (!rule.schoolLevels.includes(level) || !rule.sections.includes(section)) {
+        continue;
+      }
+      const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : `${rule.pattern.flags}g`;
+      const regex = new RegExp(rule.pattern.source, flags);
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(text)) !== null) {
+        if (!m[0]) {
+          regex.lastIndex += 1;
+          continue;
+        }
+        const start = m.index;
+        const end = m.index + m[0].length;
+        if (isCustomAllowed(m[0], start, end)) continue;
+
+        seq += 1;
+        matches.push({
+          id: `policy-${rule.id}-${seq}`,
+          category: 'SECTION_POLICY',
+          categoryLabel: FORBIDDEN_CATEGORY_LABELS.SECTION_POLICY,
+          severity: rule.severity,
+          matchedText: m[0],
+          start,
+          end,
+          reason: rule.reason,
+          policyReference: rule.policyReference,
+          suggestedReplacement: rule.suggestedReplacement ?? findBuiltinReplacement(m[0]),
+        });
+      }
+    }
+  }
+
   for (const custom of customTerms) {
+    if (custom.kind === 'ALLOWLIST' || custom.kind === 'COMMON_ACTIVITY') continue;
     const kw = custom.keyword.trim();
     if (!kw) continue;
     const regex = new RegExp(escapeRegExp(kw), 'gi');
@@ -204,6 +280,7 @@ export function findForbiddenMatches(
         end: m.index + m[0].length,
         reason: custom.reason || `교내 커스텀 금지어("${kw}")가 포함되어 있습니다.`,
         policyReference: '교내 자체 생기부 기재 점검 기준',
+        suggestedReplacement: custom.replacement?.trim() || undefined,
       });
     }
   }
@@ -222,10 +299,94 @@ export function findForbiddenMatches(
   return deduped;
 }
 
-export function findEndingViolations(text: string): EndingViolation[] {
+export function findEndingViolations(
+  text: string,
+  endingPolicy: EndingPolicy = 'NOMINAL_ONLY'
+): EndingViolation[] {
   const spans = splitSentencesWithOffsets(text);
   const violations: EndingViolation[] = [];
   let seq = 0;
+
+  // 초등학교 등 유연 문체(FLEXIBLE) 모드:
+  // 정중체(~합니다./~습니다./~입니다.) 또는 명사형(~함./~임.) 일관 사용은 허용하되,
+  // 마침표 누락, 느낌표/물음표, 그리고 한 학생 본문 내 문체 혼용(~함. + ~합니다.)만 지적합니다.
+  if (endingPolicy === 'FLEXIBLE') {
+    let nominalCount = 0;
+    let politeCount = 0;
+    const styles: Array<'NOMINAL' | 'POLITE' | 'PLAIN' | 'OTHER'> = [];
+
+    for (const span of spans) {
+      const sentence = span.text.trim();
+      if (sentence.length < 3) {
+        styles.push('OTHER');
+        continue;
+      }
+      if (!sentence.endsWith('.')) {
+        styles.push('OTHER');
+        seq += 1;
+        const isExclOrQuest = /[!?]$/.test(sentence);
+        violations.push({
+          id: `ending-${seq}`,
+          sentence,
+          start: span.start,
+          end: span.end,
+          matchedEnding: sentence.slice(-6),
+          reason: isExclOrQuest
+            ? '생기부 본문에는 느낌표(!)나 물음표(?) 대신 마침표(.)로 문장을 마무리하세요.'
+            : '문장 끝 마침표(.)가 누락되었습니다.',
+        });
+        continue;
+      }
+
+      if (isStandardNominalEnding(sentence)) {
+        nominalCount += 1;
+        styles.push('NOMINAL');
+      } else if (/(?:합니다|습니다|입니다|됩니다|보입니다|기대됩니다|드러냅니다)\.$/.test(sentence)) {
+        politeCount += 1;
+        styles.push('POLITE');
+      } else if (/(?:했다|한다|하였다|이다|였다|보였다|보인다|드러냈다|나타냈다)\.$/.test(sentence)) {
+        styles.push('PLAIN');
+      } else {
+        styles.push('OTHER');
+      }
+    }
+
+    // 명사형과 정중체/평서체가 혼용된 경우 소수 문체 문장 지적
+    const hasMixedStyles = nominalCount > 0 && politeCount > 0;
+    const dominantStyle = nominalCount >= politeCount ? 'NOMINAL' : 'POLITE';
+
+    spans.forEach((span, idx) => {
+      const sentence = span.text.trim();
+      if (sentence.length < 3 || !sentence.endsWith('.')) return;
+      const st = styles[idx];
+      if (st === 'PLAIN') {
+        seq += 1;
+        violations.push({
+          id: `ending-${seq}`,
+          sentence,
+          start: span.start,
+          end: span.end,
+          matchedEnding: sentence.slice(-5),
+          reason:
+            '반말 평서형 어미(~했다./~한다.)보다 명사형(~함.) 또는 정중체(~합니다.)로 일관되게 서술하는 것을 권장합니다.',
+        });
+      } else if (hasMixedStyles && st !== dominantStyle && (st === 'NOMINAL' || st === 'POLITE')) {
+        seq += 1;
+        violations.push({
+          id: `ending-${seq}`,
+          sentence,
+          start: span.start,
+          end: span.end,
+          matchedEnding: sentence.slice(-5),
+          reason: `한 학생의 본문 내에서 명사형(~함.)과 정중체(~합니다.) 문체가 혼용되었습니다. ${
+            dominantStyle === 'NOMINAL' ? '명사형(~함.)' : '정중체(~합니다.)'
+          }으로 통일하세요.`,
+        });
+      }
+    });
+
+    return violations;
+  }
 
   for (const span of spans) {
     const sentence = span.text.trim();

@@ -1,5 +1,37 @@
-import type { QualityHeuristicIssue } from '../../types/neisAudit';
+import type { NeisSectionId, QualityHeuristicIssue } from '../../types/neisAudit';
 import { splitSentencesWithOffsets } from './forbiddenRuleEngine';
+
+const NEGATIVE_TRAIT_KEYWORDS = [
+  '산만',
+  '소극적',
+  '이기적',
+  '충동적',
+  '불성실',
+  '지각',
+  '결석',
+  '갈등',
+  '미흡',
+  '부족함',
+  '어려움을 겪',
+  '집중력이 부족',
+];
+
+const GROWTH_GUIDANCE_KEYWORDS = [
+  '개선',
+  '노력',
+  '성장',
+  '지도',
+  '기대',
+  '점차',
+  '극복',
+  '향상',
+  '발전',
+  '격려',
+  '변화',
+  '보완',
+  '긍정적',
+  '성찰',
+];
 
 const ABSTRACT_WORDS = [
   '성실함',
@@ -47,6 +79,7 @@ const CONCRETE_ACTION_VERBS = [
 
 export interface QualityHeuristicOptions {
   classMedianBytes?: number;
+  sectionId?: NeisSectionId;
 }
 
 /**
@@ -129,6 +162,20 @@ export function evaluateQualityHeuristics(
         kind: 'REPETITIVE_ENDING',
         title: `동일 종결어미("${streakEnding}") ${maxStreak}회 연속 반복`,
         reason: `문장 끝이 "${streakEnding}"으로 ${maxStreak}회 연속 반복되어 문체가 단조롭습니다. "~보임.", "~드러냄.", "~돋보임.", "~갖춤." 등으로 자연스럽게 변주하세요.`,
+      });
+    }
+  }
+
+  // 4) 행동특성 및 종합의견(행발) 특화: 단점/부정 표현 기재 시 변화 가능성·지도 노력 병기 확인
+  if (options.sectionId === 'BEHAVIOR') {
+    const matchedNegatives = NEGATIVE_TRAIT_KEYWORDS.filter((kw) => trimmed.includes(kw));
+    const hasGrowthMention = GROWTH_GUIDANCE_KEYWORDS.some((kw) => trimmed.includes(kw));
+    if (matchedNegatives.length > 0 && !hasGrowthMention) {
+      issues.push({
+        id: 'quality-negative-without-growth',
+        kind: 'NEGATIVE_WITHOUT_GROWTH',
+        title: '행발 단점 기재 시 변화 가능성·지도 노력 병기 권고',
+        reason: `행동특성 및 종합의견에 "${matchedNegatives[0]}" 등 보완 필요 표현이 포함되어 있으나, 변화 가능성·지도 과정·성장 방향 서술이 보이지 않습니다. 교육적 성장 관점을 함께 기재하세요.`,
       });
     }
   }

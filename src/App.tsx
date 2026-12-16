@@ -4,6 +4,7 @@ import { SAMPLE_30_STUDENTS } from './constants/sampleDataset';
 import type {
   AuditConfig,
   CustomForbiddenTerm,
+  CustomRuleKind,
   DismissedFinding,
   DraftAutoSaveSnapshot,
   LocalRosterMap,
@@ -16,23 +17,30 @@ import type {
 } from './types/neisAudit';
 import {
   anonymizeImportedRows,
+  buildAnonymizedPayloadPreview,
   maskTextForAi,
   type RawImportedStudentRow,
 } from './services/local/localAnonymizer';
+import { filterAuditRecords } from './services/local/auditSelectors';
 import { countNeisBytes } from './services/local/neisByteCounter';
 import { downloadNeisCsv } from './services/csv/neisCsvExporter';
+import { downloadNeisXlsx } from './services/csv/neisXlsxExporter';
 import { downloadAuditReportHwpx } from './services/hwpx/auditReportHwpxBuilder';
 import { downloadPeerReviewPackage } from './services/export/peerReviewPackage';
 import {
+  clearAllLocalTraces,
   clearDraftAutoSave,
   deleteCustomForbiddenTerm,
+  deleteSavedWorkspace,
   listCustomForbiddenTerms,
+  listSavedWorkspaces,
   loadDraftAutoSave,
   loadStoredApiKey,
   loadTierNoticeState,
   persistApiKey,
   saveCustomForbiddenTerm,
   saveDraftAutoSave,
+  saveNamedWorkspace,
   saveTierNoticeState,
 } from './services/storage/auditSessionDb';
 import { useLocalAudit } from './hooks/useLocalAudit';
@@ -48,6 +56,11 @@ import { QualityStatsModal } from './components/QualityStatsModal';
 import { ColumnMappingPreviewModal } from './components/ColumnMappingPreviewModal';
 import { BulkFixPreviewModal } from './components/BulkFixPreviewModal';
 import { PeerReviewModal } from './components/PeerReviewModal';
+import { estimateAiAuditCost } from './services/gemini/auditBatchQueue';
+import { SimilarityClusterModal } from './components/SimilarityClusterModal';
+import { NeisFocusPasteModal } from './components/NeisFocusPasteModal';
+import { CrossSectionCompareModal } from './components/CrossSectionCompareModal';
+import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
 import { PrintableAuditReport } from './components/PrintableAuditReport';
 
 interface HistoryEntry {
@@ -68,9 +81,10 @@ export function App() {
     Record<string, PeerReviewComment>
   >({});
 
-  // Undo / Redo 스택
+  // Undo / Redo 스택 + 수동 타이핑 디바운스 스냅샷 추적
   const [undoStack, setUndoStack] = useState<HistoryEntry[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
+  const lastManualUndoRef = useRef<{ anonId: string; ts: number }>({ anonId: '', ts: 0 });
 
   const [selectedAnonId, setSelectedAnonId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<StudentFilterKey>('ALL');
@@ -86,6 +100,7 @@ export function App() {
   const [customTerms, setCustomTerms] = useState<CustomForbiddenTerm[]>([]);
   const [savedDraftSnapshot, setSavedDraftSnapshot] =
     useState<DraftAutoSaveSnapshot | null>(null);
+  const [savedWorkspaces, setSavedWorkspaces] = useState<DraftAutoSaveSnapshot[]>([]);
 
   // 모달 상태
   const [pendingPreview, setPendingPreview] = useState<TabularPreviewData | null>(null);
@@ -93,17 +108,32 @@ export function App() {
   const [statsModalOpen, setStatsModalOpen] = useState(false);
   const [bulkFixOpen, setBulkFixOpen] = useState(false);
   const [peerModalOpen, setPeerModalOpen] = useState(false);
+  const [clusterModalOpen, setClusterModalOpen] = useState(false);
+  const [focusPasteOpen, setFocusPasteOpen] = useState(false);
+  const [crossSectionOpen, setCrossSectionOpen] = useState(false);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [activeSimilarityPair, setActiveSimilarityPair] = useState<SimilarityPair | null>(null);
 
   const [isExportingHwpx, setIsExportingHwpx] = useState(false);
+  const [isExportingXlsx, setIsExportingXlsx] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const aiQueue = useAiAuditQueue();
+
+  const localPolicyOptions = useMemo(
+    () => ({
+      schoolLevel: config.schoolLevel,
+      sectionId: config.sectionId,
+      endingPolicy: config.endingPolicy ?? 'NOMINAL_ONLY',
+    }),
+    [config.schoolLevel, config.sectionId, config.endingPolicy]
+  );
 
   const {
     localFlagsByAnonId,
     similarityPairs,
     similarityPairsByAnonId,
+    similarityClusters,
     isComputingSimilarity,
     dismissedKeySet,
     kpiSummary,
@@ -112,7 +142,8 @@ export function App() {
     config.maxBytes,
     customTerms,
     aiQueue.aiFindingsByAnonId,
-    dismissedFindings
+    dismissedFindings,
+    localPolicyOptions
   );
 
   const showToast = useCallback((message: string) => {
@@ -122,9 +153,10 @@ export function App() {
     }, 3200);
   }, []);
 
-  // 초기 로드: 커스텀 금지어 사전 + 익명 임시저장 스냅샷 확인
+  // 초기 로드: 커스텀 금지어 사전 + 익명 임시저장 스냅샷 + 멀티 워크스페이스 목록 확인
   useEffect(() => {
     void listCustomForbiddenTerms().then(setCustomTerms);
+    void listSavedWorkspaces().then(setSavedWorkspaces);
     void loadDraftAutoSave().then((snap) => {
       if (snap && snap.records.length > 0) {
         setSavedDraftSnapshot(snap);
@@ -141,8 +173,8 @@ export function App() {
       const anonymizedForStorage = records.map((rec) => ({
         anonId: rec.anonId,
         index: rec.index,
-        originalText: maskTextForAi(rec.originalText, rosterMap).maskedText,
-        editedText: maskTextForAi(rec.editedText, rosterMap).maskedText,
+        originalText: maskTextForAi(rec.originalText, rosterMap, { schoolName: config.schoolName }).maskedText,
+        editedText: maskTextForAi(rec.editedText, rosterMap, { schoolName: config.schoolName }).maskedText,
         resolved: rec.resolved,
       }));
       void saveDraftAutoSave({
@@ -281,7 +313,12 @@ export function App() {
     setRosterMap({});
     setSourceLabel(savedDraftSnapshot.sourceLabel || '익명 임시저장 복구본');
     setDismissedFindings(savedDraftSnapshot.dismissedFindings ?? []);
-    setPeerCommentsByAnonId(savedDraftSnapshot.peerCommentsByAnonId ?? []);
+    setPeerCommentsByAnonId(
+      savedDraftSnapshot.peerCommentsByAnonId &&
+        !Array.isArray(savedDraftSnapshot.peerCommentsByAnonId)
+        ? savedDraftSnapshot.peerCommentsByAnonId
+        : {}
+    );
     setSelectedAnonId(restoredRecords[0]?.anonId ?? null);
     setSavedDraftSnapshot(null);
     showToast(`익명 임시저장본(${restoredRecords.length}명)을 복구했습니다.`);
@@ -299,9 +336,21 @@ export function App() {
   const handleChangeText = useCallback(
     (anonId: string, nextText: string, recordUndo = false) => {
       const byteInfo = countNeisBytes(nextText, { maxBytes: config.maxBytes });
-      const { maskedText, maskedCount } = maskTextForAi(nextText, rosterMap);
+      const { maskedText, maskedCount } = maskTextForAi(nextText, rosterMap, {
+        schoolName: config.schoolName,
+      });
+      const now = Date.now();
+      const shouldAutoRecordUndo =
+        !recordUndo &&
+        (lastManualUndoRef.current.anonId !== anonId ||
+          now - lastManualUndoRef.current.ts > 1200);
+
+      if (recordUndo || shouldAutoRecordUndo) {
+        lastManualUndoRef.current = { anonId, ts: now };
+      }
+
       setRecords((prev) => {
-        if (recordUndo) {
+        if (recordUndo || shouldAutoRecordUndo) {
           pushUndoSnapshot(prev);
         }
         return prev.map((rec) =>
@@ -318,7 +367,7 @@ export function App() {
         );
       });
     },
-    [config.maxBytes, rosterMap, pushUndoSnapshot]
+    [config.maxBytes, config.schoolName, rosterMap, pushUndoSnapshot]
   );
 
   const handleBulkApplyFixes = useCallback(
@@ -407,7 +456,7 @@ export function App() {
   }, []);
 
   const handleUpdatePeerComment = useCallback(
-    (anonId: string, note: string, approved: boolean) => {
+    (anonId: string, note: string, approved: boolean, suggestedText?: string) => {
       setPeerCommentsByAnonId((prev) => ({
         ...prev,
         [anonId]: {
@@ -415,21 +464,49 @@ export function App() {
           note,
           approved,
           updatedAt: new Date().toISOString(),
+          suggestedText: suggestedText !== undefined ? suggestedText : prev[anonId]?.suggestedText,
         },
       }));
     },
     []
   );
 
+  const filteredRecords = useMemo(
+    () =>
+      filterAuditRecords({
+        records,
+        rosterMap,
+        localFlagsByAnonId,
+        aiFindingsByAnonId: aiQueue.aiFindingsByAnonId,
+        similarityPairsByAnonId,
+        dismissedKeySet,
+        activeFilter,
+        searchQuery,
+        showRealNames,
+      }),
+    [
+      records,
+      rosterMap,
+      localFlagsByAnonId,
+      aiQueue.aiFindingsByAnonId,
+      similarityPairsByAnonId,
+      dismissedKeySet,
+      activeFilter,
+      searchQuery,
+      showRealNames,
+    ]
+  );
+
   const moveSelection = useCallback(
     (delta: number) => {
-      if (records.length === 0) return;
-      const idx = records.findIndex((r) => r.anonId === selectedAnonId);
+      const navList = filteredRecords.length > 0 ? filteredRecords : records;
+      if (navList.length === 0) return;
+      const idx = navList.findIndex((r) => r.anonId === selectedAnonId);
       const curr = idx >= 0 ? idx : 0;
-      const nextIdx = Math.max(0, Math.min(records.length - 1, curr + delta));
-      setSelectedAnonId(records[nextIdx].anonId);
+      const nextIdx = Math.max(0, Math.min(navList.length - 1, curr + delta));
+      setSelectedAnonId(navList[nextIdx].anonId);
     },
-    [records, selectedAnonId]
+    [filteredRecords, records, selectedAnonId]
   );
 
   const handleCopyAndNext = useCallback(
@@ -446,15 +523,16 @@ export function App() {
         document.execCommand('copy');
         document.body.removeChild(area);
       }
-      const idx = records.findIndex((r) => r.anonId === anonId);
-      if (idx >= 0 && idx + 1 < records.length) {
-        setSelectedAnonId(records[idx + 1].anonId);
-        showToast(`${anonId} 복사 완료 → ${records[idx + 1].anonId}로 이동했습니다.`);
+      const navList = filteredRecords.length > 0 ? filteredRecords : records;
+      const idx = navList.findIndex((r) => r.anonId === anonId);
+      if (idx >= 0 && idx + 1 < navList.length) {
+        setSelectedAnonId(navList[idx + 1].anonId);
+        showToast(`${anonId} 복사 완료 → ${navList[idx + 1].anonId}로 이동했습니다.`);
       } else {
-        showToast(`${anonId} 복사 완료 (마지막 학생입니다).`);
+        showToast(`${anonId} 복사 완료 (현재 목록의 마지막 학생입니다).`);
       }
     },
-    [records, showToast]
+    [filteredRecords, records, showToast]
   );
 
   // 키보드 단축키: Alt+↑/↓ 학생 이동, Alt+Enter 점검 완료 후 다음, Alt+C 복사 후 다음
@@ -484,16 +562,55 @@ export function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [records.length, selectedAnonId, moveSelection, handleCopyAndNext, showToast]);
 
-  const handleAddCustomTerm = async (keyword: string, reason: string) => {
+  const handleAddCustomTerm = async (
+    keyword: string,
+    reason: string,
+    kind: CustomRuleKind = 'FORBIDDEN',
+    replacement?: string
+  ) => {
     const newTerm: CustomForbiddenTerm = {
       id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       keyword,
       reason,
       createdAt: new Date().toISOString(),
+      kind,
+      replacement,
     };
     await saveCustomForbiddenTerm(newTerm);
     setCustomTerms((prev) => [...prev, newTerm]);
-    showToast(`커스텀 금지어 "${keyword}" 등록됨`);
+    const label =
+      kind === 'ALLOWLIST'
+        ? '교내 허용어'
+        : kind === 'COMMON_ACTIVITY'
+          ? '공통 활동 문구(중복 제외)'
+          : '커스텀 금지어';
+    showToast(`${label} "${keyword.slice(0, 24)}" 등록됨`);
+  };
+
+  const handleImportCustomTerms = async (incoming: CustomForbiddenTerm[]) => {
+    const existingKeys = new Set(
+      customTerms.map((t) => `${t.kind ?? 'FORBIDDEN'}::${t.keyword.trim().toLowerCase()}`)
+    );
+    const added: CustomForbiddenTerm[] = [];
+    for (const term of incoming) {
+      const k = `${term.kind ?? 'FORBIDDEN'}::${term.keyword.trim().toLowerCase()}`;
+      if (existingKeys.has(k)) continue;
+      existingKeys.add(k);
+      await saveCustomForbiddenTerm(term);
+      added.push(term);
+    }
+    if (added.length > 0) {
+      setCustomTerms((prev) => [...prev, ...added]);
+    }
+    showToast(`학교 룰팩에서 신규 규칙 ${added.length}건을 적용했습니다.`);
+  };
+
+  const handleExcludeCommonPhrase = (phrase: string) => {
+    void handleAddCustomTerm(
+      phrase,
+      '수행평가/공통 활동 문구로 중복 비교에서 제외됨',
+      'COMMON_ACTIVITY'
+    );
   };
 
   const handleDeleteCustomTerm = async (id: string) => {
@@ -562,15 +679,33 @@ export function App() {
       return merged;
     });
     const commentCount = Object.values(pkg.peerCommentsByAnonId).filter(
-      (c) => c.note.trim() || c.approved
+      (c) => c.note.trim() || c.approved || Boolean(c.suggestedText?.trim())
     ).length;
-    showToast(`교차점검 의견 ${commentCount}건을 현재 세션(실명 유지)에 병합했습니다.`);
+    const suggestionCount = Object.values(pkg.peerCommentsByAnonId).filter((c) =>
+      Boolean(c.suggestedText?.trim())
+    ).length;
+    showToast(
+      `교차점검 의견 ${commentCount}건(수정 제안 ${suggestionCount}건 포함)을 현재 세션(실명 유지)에 병합했습니다.`
+    );
   };
 
   const handleExportCsv = () => {
     if (records.length === 0) return;
     downloadNeisCsv(records, rosterMap, config);
-    showToast('브라우저 로컬에서 실명을 재결합한 NEIS CSV(UTF-8 BOM)를 내려받았습니다.');
+    showToast('브라우저 로컬에서 실명과 원본 열을 재결합한 NEIS CSV(UTF-8 BOM)를 내려받았습니다.');
+  };
+
+  const handleExportXlsx = async () => {
+    if (records.length === 0) return;
+    setIsExportingXlsx(true);
+    try {
+      await downloadNeisXlsx(records, rosterMap, config, kpiSummary);
+      showToast('원본 열을 보존하고 실명을 로컬 재결합한 NEIS XLSX 워크북을 내려받았습니다.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '.xlsx 생성 중 오류가 발생했습니다.');
+    } finally {
+      setIsExportingXlsx(false);
+    }
   };
 
   const handleExportHwpx = async () => {
@@ -598,9 +733,147 @@ export function App() {
     }
   };
 
+  const handleSaveNamedWorkspace = useCallback(
+    async (title: string) => {
+      if (records.length === 0) return;
+      const maskOpts = { schoolName: config.schoolName };
+      const anonymized = records.map((rec) => ({
+        anonId: rec.anonId,
+        index: rec.index,
+        originalText: maskTextForAi(rec.originalText, rosterMap, maskOpts).maskedText,
+        editedText: maskTextForAi(rec.editedText, rosterMap, maskOpts).maskedText,
+        resolved: rec.resolved,
+      }));
+      await saveNamedWorkspace({
+        updatedAt: new Date().toISOString(),
+        sourceLabel: title,
+        config,
+        records: anonymized,
+        dismissedFindings,
+        peerCommentsByAnonId,
+      });
+      const updatedList = await listSavedWorkspaces();
+      setSavedWorkspaces(updatedList);
+      showToast(`"${title}" 익명 워크스페이스(${records.length}명)를 저장했습니다.`);
+    },
+    [records, rosterMap, config, dismissedFindings, peerCommentsByAnonId, showToast]
+  );
+
+  const handleLoadNamedWorkspace = useCallback(
+    (ws: DraftAutoSaveSnapshot) => {
+      const restored: StudentRecordRow[] = ws.records.map((r) => {
+        const byteInfo = countNeisBytes(r.editedText, { maxBytes: ws.config.maxBytes });
+        return {
+          anonId: r.anonId,
+          index: r.index,
+          originalText: r.originalText,
+          editedText: r.editedText,
+          maskedForAiText: r.editedText,
+          maskedNameCount: 0,
+          byteCount: byteInfo.totalBytes,
+          byteStatus: byteInfo.status,
+          resolved: r.resolved,
+        };
+      });
+      setConfig(ws.config);
+      setRecords(restored);
+      setRosterMap({});
+      setSourceLabel(ws.sourceLabel);
+      setDismissedFindings(ws.dismissedFindings ?? []);
+      setPeerCommentsByAnonId(
+        ws.peerCommentsByAnonId && !Array.isArray(ws.peerCommentsByAnonId)
+          ? ws.peerCommentsByAnonId
+          : {}
+      );
+      setUndoStack([]);
+      setRedoStack([]);
+      setSelectedAnonId(restored[0]?.anonId ?? null);
+      setActiveFilter('ALL');
+      setSearchQuery('');
+      void aiQueue.resetAiState();
+      showToast(`"${ws.sourceLabel}" 익명 워크스페이스(${restored.length}명)를 열었습니다.`);
+    },
+    [aiQueue, showToast]
+  );
+
+  const handleDeleteNamedWorkspace = useCallback(
+    async (sessionId: string) => {
+      await deleteSavedWorkspace(sessionId);
+      const updated = await listSavedWorkspaces();
+      setSavedWorkspaces(updated);
+      showToast('저장된 워크스페이스를 삭제했습니다.');
+    },
+    [showToast]
+  );
+
+  const handlePurgeAllTraces = useCallback(async () => {
+    const confirmed = window.confirm(
+      '공용 PC 퇴근 전 흔적 지우기를 실행할까요?\nAPI 키, 임시저장본, 배치 체크포인트, 현재 메모리의 학생 명부가 모두 즉시 삭제됩니다. (교내 커스텀 금지어 사전은 유지됩니다)'
+    );
+    if (!confirmed) return;
+    await clearAllLocalTraces({ includeCustomRules: false });
+    await aiQueue.resetAiState();
+    setApiKey('');
+    setRememberApiKey(false);
+    setRecords([]);
+    setRosterMap({});
+    setSourceLabel('');
+    setDismissedFindings([]);
+    setPeerCommentsByAnonId({});
+    setUndoStack([]);
+    setRedoStack([]);
+    setSavedDraftSnapshot(null);
+    setSavedWorkspaces([]);
+    setSelectedAnonId(null);
+    setShowRealNames(false);
+    showToast('API 키, 임시저장본, 메모리 명부를 모두 안전하게 파기했습니다.');
+  }, [aiQueue, showToast]);
+
+  const handleChangeSchoolName = useCallback(
+    (schoolName: string) => {
+      setConfig((prev) => ({ ...prev, schoolName }));
+      setRecords((prev) =>
+        prev.map((rec) => {
+          const { maskedText, maskedCount } = maskTextForAi(rec.editedText, rosterMap, {
+            schoolName,
+          });
+          return {
+            ...rec,
+            maskedForAiText: maskedText,
+            maskedNameCount: maskedCount,
+          };
+        })
+      );
+    },
+    [rosterMap]
+  );
+
+  const payloadPreview = useMemo(() => {
+    if (records.length === 0) return null;
+    return buildAnonymizedPayloadPreview(records, rosterMap, {
+      schoolName: config.schoolName,
+      maxSamples: 5,
+    });
+  }, [records, rosterMap, config.schoolName]);
+
+  const dirtyAnonIds = useMemo(
+    () => aiQueue.getDirtyAnonIds(records),
+    [aiQueue, records]
+  );
+
+  const aiCostEstimate = useMemo(
+    () => (records.length > 0 ? estimateAiAuditCost(records) : null),
+    [records]
+  );
+
+  const checkpointCompatible = useMemo(
+    () => aiQueue.isCheckpointCompatible(records),
+    [aiQueue, records]
+  );
+
   const selectedRecord = useMemo(
-    () => records.find((r) => r.anonId === selectedAnonId) ?? records[0] ?? null,
-    [records, selectedAnonId]
+    () => records.find((r) => r.anonId === selectedAnonId) ?? filteredRecords[0] ?? records[0] ?? null,
+    [records, filteredRecords, selectedAnonId]
   );
 
   const maskedNameCountTotal = useMemo(
@@ -630,6 +903,10 @@ export function App() {
           customTermCount={customTerms.length}
           onOpenCustomDict={() => setCustomDictOpen(true)}
           maskedNameCountTotal={maskedNameCountTotal}
+          schoolName={config.schoolName ?? ''}
+          onChangeSchoolName={handleChangeSchoolName}
+          payloadPreview={payloadPreview}
+          onPurgeAllTraces={() => void handlePurgeAllTraces()}
         />
 
         <ImportAndPresetPanel
@@ -644,6 +921,8 @@ export function App() {
           onImportRows={handleImportRows}
           onLoadSampleDataset={handleLoadSampleDataset}
           onOpenPeerReviewModal={() => setPeerModalOpen(true)}
+          savedWorkspaceCount={savedWorkspaces.length}
+          onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
         />
 
         {records.length > 0 && (
@@ -659,6 +938,9 @@ export function App() {
               progress={aiQueue.progress}
               aiErrorMessage={aiQueue.errorMessage}
               savedCheckpoint={aiQueue.savedCheckpoint}
+              checkpointCompatible={checkpointCompatible}
+              dirtyStudentCount={dirtyAnonIds.length}
+              aiCostEstimate={aiCostEstimate}
               qualityStats={aiQueue.qualityStats}
               onRunAiAudit={(resume) => {
                 void aiQueue.startOrResumeAudit({
@@ -671,12 +953,30 @@ export function App() {
                   resumeFromCheckpoint: resume,
                 });
               }}
+              onRunDirtyAiAudit={() => {
+                if (dirtyAnonIds.length === 0) return;
+                void aiQueue.startOrResumeAudit({
+                  apiKey,
+                  config,
+                  records,
+                  rosterMap,
+                  localFlagsByAnonId,
+                  similarityPairs,
+                  targetAnonIds: dirtyAnonIds,
+                });
+              }}
               onPauseAiAudit={aiQueue.pauseAudit}
               onOpenQualityStats={() => setStatsModalOpen(true)}
               onOpenBulkFix={() => setBulkFixOpen(true)}
               onOpenPeerReview={() => setPeerModalOpen(true)}
+              onOpenSimilarityClusters={() => setClusterModalOpen(true)}
+              similarityClusterCount={similarityClusters.length}
+              onOpenCrossSectionCompare={() => setCrossSectionOpen(true)}
+              onOpenFocusPaste={() => setFocusPasteOpen(true)}
               onPrintReport={() => window.print()}
               onExportCsv={handleExportCsv}
+              onExportXlsx={() => void handleExportXlsx()}
+              isExportingXlsx={isExportingXlsx}
               onExportHwpx={() => void handleExportHwpx()}
               isExportingHwpx={isExportingHwpx}
             />
@@ -685,6 +985,7 @@ export function App() {
             <div className="mx-auto flex w-full max-w-[1520px] flex-1 flex-col lg:grid lg:grid-cols-[32%_68%]">
               <StudentFilterList
                 records={records}
+                filteredRecords={filteredRecords}
                 rosterMap={rosterMap}
                 maxBytes={config.maxBytes}
                 localFlagsByAnonId={localFlagsByAnonId}
@@ -734,14 +1035,16 @@ export function App() {
                 canRedo={redoStack.length > 0}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
-                onChangeText={(anonId, nextText) => handleChangeText(anonId, nextText, false)}
+                onChangeText={(anonId, nextText, forceRecordUndo) =>
+                  handleChangeText(anonId, nextText, Boolean(forceRecordUndo))
+                }
                 onResetToOriginal={handleResetToOriginal}
                 onToggleResolved={handleToggleResolved}
                 onCopyAndNext={(anonId) => void handleCopyAndNext(anonId)}
                 onDismissFinding={handleDismissFinding}
                 onRestoreDismissedFinding={handleRestoreDismissedFinding}
                 onUpdatePeerComment={handleUpdatePeerComment}
-                onRequestAiRewrite={(anonId) => {
+                onRequestAiRewrite={(anonId, mode) => {
                   const target = records.find((r) => r.anonId === anonId);
                   if (!target) return;
                   void aiQueue.generateAiRewrite({
@@ -752,6 +1055,8 @@ export function App() {
                     rosterMap,
                     localFlags: localFlagsByAnonId[anonId],
                     relatedSimilarityPairs: similarityPairsByAnonId[anonId],
+                    rewriteMode: mode,
+                    customTerms,
                   });
                 }}
                 onRequestLocalFix={(anonId) => {
@@ -812,9 +1117,59 @@ export function App() {
         <CustomDictionaryModal
           open={customDictOpen}
           terms={customTerms}
+          schoolName={config.schoolName}
           onAddTerm={handleAddCustomTerm}
+          onImportTerms={handleImportCustomTerms}
           onDeleteTerm={handleDeleteCustomTerm}
           onClose={() => setCustomDictOpen(false)}
+        />
+
+        <SimilarityClusterModal
+          open={clusterModalOpen}
+          clusters={similarityClusters}
+          pairs={similarityPairs}
+          rosterMap={rosterMap}
+          showRealNames={showRealNames}
+          onOpenPair={setActiveSimilarityPair}
+          onExcludeCommonPhrase={handleExcludeCommonPhrase}
+          onClose={() => setClusterModalOpen(false)}
+        />
+
+        <NeisFocusPasteModal
+          open={focusPasteOpen}
+          filteredRecords={filteredRecords}
+          selectedRecord={selectedRecord}
+          rosterMap={rosterMap}
+          showRealNames={showRealNames}
+          maxBytes={config.maxBytes}
+          onSelectStudent={setSelectedAnonId}
+          onCopyAndNext={(anonId) => void handleCopyAndNext(anonId)}
+          onToggleResolved={handleToggleResolved}
+          onClose={() => setFocusPasteOpen(false)}
+        />
+
+        <CrossSectionCompareModal
+          open={crossSectionOpen}
+          currentSectionName={config.sectionName}
+          records={records}
+          rosterMap={rosterMap}
+          showRealNames={showRealNames}
+          onJumpToStudent={(anonId) => {
+            setActiveFilter('ALL');
+            setSelectedAnonId(anonId);
+          }}
+          onClose={() => setCrossSectionOpen(false)}
+        />
+
+        <WorkspaceSwitcherModal
+          open={workspaceModalOpen}
+          hasActiveRecords={records.length > 0}
+          defaultTitle={config.subjectOrTitle || sourceLabel || config.sectionName}
+          workspaces={savedWorkspaces}
+          onSaveCurrentWorkspace={handleSaveNamedWorkspace}
+          onLoadWorkspace={handleLoadNamedWorkspace}
+          onDeleteWorkspace={handleDeleteNamedWorkspace}
+          onClose={() => setWorkspaceModalOpen(false)}
         />
 
         <QualityStatsModal

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   ClipboardCopy,
   CopyCheck,
+  Crosshair,
   MessageSquareText,
   Redo2,
   RotateCcw,
@@ -26,10 +27,12 @@ import type {
   LocalAuditFlags,
   LocalRosterMap,
   PeerReviewComment,
+  RewriteMode,
   RewriteSuggestion,
   SimilarityPair,
   StudentRecordRow,
 } from '../types/neisAudit';
+import { getActiveStudentFindings } from '../services/local/auditSelectors';
 import { makeFindingKey } from '../services/local/forbiddenRuleEngine';
 import { formatStudentDisplayLabel } from '../services/local/localAnonymizer';
 import { computeWordDiff } from '../services/local/textDiff';
@@ -54,7 +57,7 @@ interface DiffEditorPaneProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  onChangeText: (anonId: string, nextText: string) => void;
+  onChangeText: (anonId: string, nextText: string, forceRecordUndo?: boolean) => void;
   onResetToOriginal: (anonId: string) => void;
   onToggleResolved: (anonId: string) => void;
   onCopyAndNext: (anonId: string) => void;
@@ -66,8 +69,13 @@ interface DiffEditorPaneProps {
     reason: string
   ) => void;
   onRestoreDismissedFinding: (findingKey: string) => void;
-  onUpdatePeerComment: (anonId: string, note: string, approved: boolean) => void;
-  onRequestAiRewrite: (anonId: string) => void;
+  onUpdatePeerComment: (
+    anonId: string,
+    note: string,
+    approved: boolean,
+    suggestedText?: string
+  ) => void;
+  onRequestAiRewrite: (anonId: string, mode?: RewriteMode) => void;
   onRequestLocalFix: (anonId: string) => void;
   onApplyRewrite: (anonId: string, suggestedText: string) => void;
   onDiscardRewrite: (anonId: string) => void;
@@ -115,6 +123,28 @@ export function DiffEditorPane({
   onOpenSimilarityModal,
 }: DiffEditorPaneProps) {
   const [copied, setCopied] = useState(false);
+  const [rewriteMode, setRewriteMode] = useState<RewriteMode>('MINIMAL_FIX');
+  const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const focusRangeInEditor = (start: number, end: number) => {
+    const el = editorTextareaRef.current;
+    if (!el) return;
+    el.focus();
+    const safeStart = Math.max(0, Math.min(start, el.value.length));
+    const safeEnd = Math.max(safeStart, Math.min(end, el.value.length));
+    el.setSelectionRange(safeStart, safeEnd);
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const focusQuoteInEditor = (quote: string) => {
+    if (!record || !quote.trim()) return;
+    const idx = record.editedText.indexOf(quote.trim());
+    if (idx >= 0) {
+      focusRangeInEditor(idx, idx + quote.trim().length);
+    } else {
+      editorTextareaRef.current?.focus();
+    }
+  };
 
   const highlightNodes = useMemo(() => {
     if (!record) return null;
@@ -207,6 +237,12 @@ export function DiffEditorPane({
     return computeWordDiff(record.editedText, rewriteSuggestion.suggestedText);
   }, [record, rewriteSuggestion]);
 
+  const peerSuggestionDiff = useMemo(() => {
+    if (!record || !peerComment?.suggestedText?.trim()) return [];
+    if (peerComment.suggestedText.trim() === record.editedText.trim()) return [];
+    return computeWordDiff(record.editedText, peerComment.suggestedText);
+  }, [record, peerComment?.suggestedText]);
+
   if (!record) {
     return (
       <main className="flex flex-1 items-center justify-center p-12 text-sm text-[#64748B]">
@@ -243,32 +279,24 @@ export function DiffEditorPane({
     const cleanSuggestion = suggestion.split('/')[0].trim();
     const next = record.editedText.replace(matchedText, cleanSuggestion);
     if (next !== record.editedText) {
-      onChangeText(record.anonId, next);
+      onChangeText(record.anonId, next, true);
     }
   };
 
-  const activeRegexMatches = (localFlags?.regexMatches ?? []).filter(
-    (m) => !dismissedKeySet.has(makeFindingKey(record.anonId, 'REGEX', m.matchedText))
+  const activeFindings = getActiveStudentFindings(
+    record.anonId,
+    localFlags,
+    aiFindings,
+    similarityPairs,
+    dismissedKeySet
   );
-  const activeAiFindings = aiFindings.filter(
-    (f) => !dismissedKeySet.has(makeFindingKey(record.anonId, 'AI', f.quote))
-  );
-  const activeTypoIssues = (localFlags?.typoIssues ?? []).filter(
-    (t) => !dismissedKeySet.has(makeFindingKey(record.anonId, 'TYPO', t.matchedText))
-  );
-  const activeQualityIssues = (localFlags?.qualityIssues ?? []).filter(
-    (q) => !dismissedKeySet.has(makeFindingKey(record.anonId, 'QUALITY', q.kind))
-  );
-
-  const totalFindingsCount =
-    activeRegexMatches.length +
-    (localFlags?.endingViolations.length ?? 0) +
-    (localFlags?.specialCharIssues.length ?? 0) +
-    activeTypoIssues.length +
-    activeQualityIssues.length +
-    activeAiFindings.length +
-    (overBytes > 0 ? 1 : 0) +
-    similarityPairs.length;
+  const {
+    activeRegex: activeRegexMatches,
+    activeAi: activeAiFindings,
+    activeTypos: activeTypoIssues,
+    activeQuality: activeQualityIssues,
+    totalFindingsCount,
+  } = activeFindings;
 
   return (
     <main className="flex-1 overflow-y-auto bg-[#F6F7F9] p-4 sm:p-6 lg:h-[calc(100vh-190px)] lg:min-h-[560px]">
@@ -476,19 +504,32 @@ export function DiffEditorPane({
                   로컬 어미·형식 정리
                 </button>
                 {!offlineOnly && (
-                  <button
-                    type="button"
-                    onClick={() => onRequestAiRewrite(record.anonId)}
-                    disabled={!hasApiKey || isRewriting}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#1E3A5F] px-3 py-1 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-45 transition-colors"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    {isRewriting ? '최소 수정안 생성 중...' : '최소 수정안 Diff 제안'}
-                  </button>
+                  <div className="inline-flex items-center gap-1.5">
+                    <select
+                      aria-label="AI 교정 목적 선택"
+                      value={rewriteMode}
+                      onChange={(e) => setRewriteMode(e.target.value as RewriteMode)}
+                      className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-xs font-medium text-[#334155]"
+                    >
+                      <option value="MINIMAL_FIX">최소 순화 (원문 95% 보존)</option>
+                      <option value="BYTE_COMPRESS">바이트 맞춤 압축</option>
+                      <option value="STYLE_VARIATION">반복 어미·문체 다양화</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => onRequestAiRewrite(record.anonId, rewriteMode)}
+                      disabled={!hasApiKey || isRewriting}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#1E3A5F] px-3 py-1 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-45 transition-colors"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {isRewriting ? '수정안 생성 중...' : 'AI 수정안 Diff 제안'}
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
             <textarea
+              ref={editorTextareaRef}
               id="neis-draft-editor"
               value={record.editedText}
               onChange={(e) => onChangeText(record.anonId, e.target.value)}
@@ -578,6 +619,31 @@ export function DiffEditorPane({
                 <li key={idx}>{item}</li>
               ))}
             </ul>
+
+            {/* Stage 2 사후 사실 무결성(할루시네이션·잔존 금지어) 로컬 자동 검산 결과 */}
+            {rewriteSuggestion.integrityReport && (
+              <div
+                className={`mt-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  rewriteSuggestion.integrityReport.passed
+                    ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
+                    : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-bold">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  {rewriteSuggestion.integrityReport.passed
+                    ? '사실 무결성 로컬 검산 통과 (신규 수치·도서명 유입 없음 · 금지어 0건)'
+                    : `사실 무결성 주의 ${rewriteSuggestion.integrityReport.warnings.length}건 — 적용 전 아래 항목을 꼭 확인하세요`}
+                </div>
+                {!rewriteSuggestion.integrityReport.passed && (
+                  <ul className="mt-1.5 list-disc pl-5 space-y-0.5 text-[11px]">
+                    {rewriteSuggestion.integrityReport.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </section>
         )}
 
@@ -653,24 +719,49 @@ export function DiffEditorPane({
                           &ldquo;{m.matchedText}&rdquo;
                         </code>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onDismissFinding(
-                            fKey,
-                            record.anonId,
-                            m.categoryLabel,
-                            m.matchedText,
-                            isWarn
-                              ? '교내 공식 행사 또는 일반 수업 도구명으로 확인 후 예외 승인'
-                              : '교사 확인 후 기재 가능 문맥으로 예외 승인'
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
-                      >
-                        <ShieldCheck className="h-3 w-3 text-[#047857]" />
-                        예외 승인
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {m.suggestedReplacement && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next =
+                                record.editedText.slice(0, m.start) +
+                                m.suggestedReplacement +
+                                record.editedText.slice(m.end);
+                              onChangeText(record.anonId, next, true);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md bg-[#047857] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#065F46]"
+                          >
+                            순화: &ldquo;{m.suggestedReplacement}&rdquo;
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => focusRangeInEditor(m.start, m.end)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF2F7]"
+                        >
+                          <Crosshair className="h-3 w-3" />
+                          위치 이동
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onDismissFinding(
+                              fKey,
+                              record.anonId,
+                              m.categoryLabel,
+                              m.matchedText,
+                              isWarn
+                                ? '교내 공식 행사 또는 일반 수업 도구명으로 확인 후 예외 승인'
+                                : '교사 확인 후 기재 가능 문맥으로 예외 승인'
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+                        >
+                          <ShieldCheck className="h-3 w-3 text-[#047857]" />
+                          예외 승인
+                        </button>
+                      </div>
                     </div>
                     <p className={`mt-1.5 text-xs ${isWarn ? 'text-[#78350F]' : 'text-[#7F1D1D]'}`}>
                       {m.reason}
@@ -704,22 +795,32 @@ export function DiffEditorPane({
                           &ldquo;{f.quote}&rdquo;
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onDismissFinding(
-                            fKey,
-                            record.anonId,
-                            AI_CATEGORY_LABELS[f.category] ?? f.category,
-                            f.quote,
-                            '교사 검토 후 문맥상 이상 없음으로 예외 승인'
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
-                      >
-                        <ShieldCheck className="h-3 w-3 text-[#047857]" />
-                        예외 승인
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => focusQuoteInEditor(f.quote)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF2F7]"
+                        >
+                          <Crosshair className="h-3 w-3" />
+                          위치 이동
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onDismissFinding(
+                              fKey,
+                              record.anonId,
+                              AI_CATEGORY_LABELS[f.category] ?? f.category,
+                              f.quote,
+                              '교사 검토 후 문맥상 이상 없음으로 예외 승인'
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+                        >
+                          <ShieldCheck className="h-3 w-3 text-[#047857]" />
+                          예외 승인
+                        </button>
+                      </div>
                     </div>
                     <p className="mt-1.5 text-xs">{f.reason}</p>
                     <p className="mt-1 text-[11px] opacity-80">{f.policyReference}</p>
@@ -807,17 +908,27 @@ export function DiffEditorPane({
               {/* Layer 1 Ending Violations */}
               {(localFlags?.endingViolations ?? []).map((e) => (
                 <div key={e.id} className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-[#1E3A5F] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      Layer 1 로컬
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-xs font-bold text-[#92400E]">
-                      <SpellCheck className="h-3.5 w-3.5" />
-                      어미 혼용 / 마침표 점검
-                    </span>
-                    <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#92400E] border border-[#FDE68A]">
-                      {e.matchedEnding}
-                    </code>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-[#1E3A5F] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        Layer 1 로컬
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-[#92400E]">
+                        <SpellCheck className="h-3.5 w-3.5" />
+                        어미 혼용 / 마침표 점검
+                      </span>
+                      <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#92400E] border border-[#FDE68A]">
+                        {e.matchedEnding}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => focusRangeInEditor(e.start, e.end)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                      위치 이동
+                    </button>
                   </div>
                   <p className="mt-1.5 text-xs text-[#78350F]">{e.reason}</p>
                   <p className="mt-1 text-[11px] text-[#92400E]/85 line-clamp-2">
@@ -829,14 +940,24 @@ export function DiffEditorPane({
               {/* Layer 1 Special Char & Format Issues */}
               {(localFlags?.specialCharIssues ?? []).map((s) => (
                 <div key={s.id} className="rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] p-3.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-[#1E3A5F] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      Layer 1 로컬
-                    </span>
-                    <span className="text-xs font-bold text-[#5B21B6]">형식·특수문자 오류</span>
-                    <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#5B21B6] border border-[#DDD6FE]">
-                      {s.kind === 'DOUBLE_SPACE' ? '연속 공백' : s.matchedText}
-                    </code>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-[#1E3A5F] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        Layer 1 로컬
+                      </span>
+                      <span className="text-xs font-bold text-[#5B21B6]">형식·특수문자 오류</span>
+                      <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#5B21B6] border border-[#DDD6FE]">
+                        {s.kind === 'DOUBLE_SPACE' ? '연속 공백' : s.matchedText}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => focusRangeInEditor(s.start, s.end)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#DDD6FE] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#5B21B6] hover:bg-[#EDE9FE]"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                      위치 이동
+                    </button>
                   </div>
                   <p className="mt-1.5 text-xs text-[#4C1D95]">{s.reason}</p>
                 </div>
@@ -871,16 +992,16 @@ export function DiffEditorPane({
           )}
         </section>
 
-        {/* 교차점검(Peer Review) 메모 섹션 */}
+        {/* 교차점검(Peer Review) 메모 및 수정 문구 제안 섹션 */}
         <section
           aria-label="교차점검 의견 메모"
-          className="rounded-2xl border border-[#DCE2EC] bg-white p-4 sm:p-5"
+          className="rounded-2xl border border-[#DCE2EC] bg-white p-4 sm:p-5 space-y-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <MessageSquareText className="h-4 w-4 text-[#1E3A5F]" />
               <h3 className="text-xs font-bold text-[#0F172A]">
-                교차점검 의견 메모 (익명 패키지 · 자체점검 결과서 반영)
+                교차점검 의견 메모 및 수정 제안 (익명 패키지 · 자체점검 결과서 반영)
               </h3>
             </div>
             <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857] cursor-pointer">
@@ -888,22 +1009,132 @@ export function DiffEditorPane({
                 type="checkbox"
                 checked={peerComment?.approved ?? false}
                 onChange={(e) =>
-                  onUpdatePeerComment(record.anonId, peerComment?.note ?? '', e.target.checked)
+                  onUpdatePeerComment(
+                    record.anonId,
+                    peerComment?.note ?? '',
+                    e.target.checked,
+                    peerComment?.suggestedText
+                  )
                 }
                 className="rounded accent-[#047857]"
               />
               2차 교차확인 완료
             </label>
           </div>
+
           <input
             type="text"
             value={peerComment?.note ?? ''}
             onChange={(e) =>
-              onUpdatePeerComment(record.anonId, e.target.value, peerComment?.approved ?? false)
+              onUpdatePeerComment(
+                record.anonId,
+                e.target.value,
+                peerComment?.approved ?? false,
+                peerComment?.suggestedText
+              )
             }
             placeholder="동료 교사에게 전달할 보완 의견이나 확인 메모를 입력하세요 (실명 입력 금지)..."
             className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white"
           />
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="peer-suggested-text"
+                className="text-[11px] font-semibold text-[#475569]"
+              >
+                동료 수정 제안 문구 (선택 · 병합 시 담당 교사가 Diff 확인 후 1클릭 수락 가능)
+              </label>
+              {!peerComment?.suggestedText && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePeerComment(
+                      record.anonId,
+                      peerComment?.note ?? '',
+                      peerComment?.approved ?? false,
+                      record.editedText
+                    )
+                  }
+                  className="text-[11px] font-semibold text-[#1E3A5F] hover:underline"
+                >
+                  현재 본문 가져와 수정 제안 작성
+                </button>
+              )}
+            </div>
+            <textarea
+              id="peer-suggested-text"
+              rows={2}
+              value={peerComment?.suggestedText ?? ''}
+              onChange={(e) =>
+                onUpdatePeerComment(
+                  record.anonId,
+                  peerComment?.note ?? '',
+                  peerComment?.approved ?? false,
+                  e.target.value
+                )
+              }
+              placeholder="교차점검자가 직접 다듬은 제안 문구를 남기려면 여기에 입력하세요..."
+              className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs leading-relaxed text-[#0F172A] focus:bg-white"
+            />
+          </div>
+
+          {peerSuggestionDiff.length > 0 && peerComment?.suggestedText && (
+            <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5]/60 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-[#065F46]">
+                  도착한 동료 수정 제안 Diff 미리보기
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePeerComment(
+                        record.anonId,
+                        peerComment.note,
+                        peerComment.approved,
+                        ''
+                      )
+                    }
+                    className="rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#475569] hover:bg-[#F8FAFC]"
+                  >
+                    제안 비우기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeText(record.anonId, peerComment.suggestedText!, true);
+                      onUpdatePeerComment(
+                        record.anonId,
+                        peerComment.note,
+                        true,
+                        ''
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#047857] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#065F46]"
+                  >
+                    <Check className="h-3 w-3" />
+                    동료 제안 수락·적용
+                  </button>
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#A7F3D0] bg-white p-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words">
+                {peerSuggestionDiff.map((seg, idx) =>
+                  seg.type === 'delete' ? (
+                    <del key={idx} className="diff-del">
+                      {seg.value}
+                    </del>
+                  ) : seg.type === 'insert' ? (
+                    <ins key={idx} className="diff-ins no-underline">
+                      {seg.value}
+                    </ins>
+                  ) : (
+                    <span key={idx}>{seg.value}</span>
+                  )
+                )}
+              </div>
+            </div>
+          )}
         </section>
       </div>
     </main>

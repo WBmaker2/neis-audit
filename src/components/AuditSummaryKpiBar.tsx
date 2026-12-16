@@ -4,10 +4,14 @@ import {
   Bot,
   CopyCheck,
   Download,
+  FileDiff,
+  FileSpreadsheet,
   FileText,
+  MonitorSmartphone,
   Pause,
   Play,
   Printer,
+  RefreshCw,
   Ruler,
   ShieldAlert,
   Sparkles,
@@ -22,7 +26,10 @@ import type {
   QualityStatsReport,
   StudentFilterKey,
 } from '../types/neisAudit';
-import type { BatchAuditProgress } from '../services/gemini/auditBatchQueue';
+import type {
+  AiAuditCostEstimate,
+  BatchAuditProgress,
+} from '../services/gemini/auditBatchQueue';
 import type { QueueStatus } from '../hooks/useAiAuditQueue';
 
 interface AuditSummaryKpiBarProps {
@@ -36,14 +43,24 @@ interface AuditSummaryKpiBarProps {
   progress: BatchAuditProgress | null;
   aiErrorMessage: string | null;
   savedCheckpoint: AuditCheckpointState | null;
+  checkpointCompatible?: boolean;
+  dirtyStudentCount?: number;
+  aiCostEstimate?: AiAuditCostEstimate | null;
   qualityStats: QualityStatsReport | null;
   onRunAiAudit: (resume: boolean) => void;
+  onRunDirtyAiAudit?: () => void;
   onPauseAiAudit: () => void;
   onOpenQualityStats: () => void;
   onOpenBulkFix: () => void;
   onOpenPeerReview: () => void;
+  onOpenSimilarityClusters?: () => void;
+  similarityClusterCount?: number;
+  onOpenCrossSectionCompare?: () => void;
+  onOpenFocusPaste?: () => void;
   onPrintReport: () => void;
   onExportCsv: () => void;
+  onExportXlsx?: () => void;
+  isExportingXlsx?: boolean;
   onExportHwpx: () => void;
   isExportingHwpx: boolean;
 }
@@ -59,22 +76,38 @@ export function AuditSummaryKpiBar({
   progress,
   aiErrorMessage,
   savedCheckpoint,
+  checkpointCompatible = true,
+  dirtyStudentCount = 0,
+  aiCostEstimate = null,
   qualityStats,
   onRunAiAudit,
+  onRunDirtyAiAudit,
   onPauseAiAudit,
   onOpenQualityStats,
   onOpenBulkFix,
   onOpenPeerReview,
+  onOpenSimilarityClusters,
+  similarityClusterCount = 0,
+  onOpenCrossSectionCompare,
+  onOpenFocusPaste,
   onPrintReport,
   onExportCsv,
+  onExportXlsx,
+  isExportingXlsx = false,
   onExportHwpx,
   isExportingHwpx,
 }: AuditSummaryKpiBarProps) {
   const canResume =
-    (queueStatus === 'paused' || Boolean(savedCheckpoint)) &&
+    (queueStatus === 'paused' || (Boolean(savedCheckpoint) && checkpointCompatible)) &&
     queueStatus !== 'running' &&
     !offlineOnly &&
     hasApiKey;
+
+  const aiTooltip = !hasApiKey
+    ? '상단에서 API 키를 입력하세요'
+    : aiCostEstimate && aiCostEstimate.studentCount > 0
+      ? `Stage 1~3 AI 문맥 감사 (${aiCostEstimate.batchCount}배치 · 예상 약 ${aiCostEstimate.estimatedSeconds}초 · 추정 ~${aiCostEstimate.estimatedInputTokens.toLocaleString()} 토큰 / 약 ₩${aiCostEstimate.estimatedCostKrw})`
+      : 'Stage 1~3 AI 문맥 감사 시작';
 
   const progressPct =
     progress && progress.totalStudents > 0
@@ -166,6 +199,43 @@ export function AuditSummaryKpiBar({
               교차점검
             </button>
 
+            {onOpenSimilarityClusters && similarityClusterCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenSimilarityClusters}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#818CF8] bg-[#EEF2FF] px-2.5 py-1.5 text-xs font-semibold text-[#3730A3] hover:bg-[#E0E7FF] transition-colors tabular-nums"
+              >
+                <CopyCheck className="h-3.5 w-3.5" />
+                중복 그룹 ({similarityClusterCount})
+              </button>
+            )}
+
+            {onOpenFocusPaste && (
+              <button
+                type="button"
+                onClick={onOpenFocusPaste}
+                disabled={kpi.totalStudents === 0}
+                title="나이스 창 옆에 띄워놓고 1클릭 복사 후 다음 이동"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
+              >
+                <MonitorSmartphone className="h-3.5 w-3.5 text-[#1E3A5F]" />
+                집중 붙여넣기
+              </button>
+            )}
+
+            {onOpenCrossSectionCompare && (
+              <button
+                type="button"
+                onClick={onOpenCrossSectionCompare}
+                disabled={kpi.totalStudents === 0}
+                title="동아리·진로·세특 등 타 영역 파일과 같은 학생의 이중 기재를 로컬에서 비교합니다"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
+              >
+                <FileDiff className="h-3.5 w-3.5 text-[#1E3A5F]" />
+                영역 간 중복
+              </button>
+            )}
+
             {!offlineOnly && (
               <>
                 {queueStatus === 'running' ? (
@@ -189,11 +259,23 @@ export function AuditSummaryKpiBar({
                         이어하기
                       </button>
                     )}
+                    {onRunDirtyAiAudit && dirtyStudentCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={onRunDirtyAiAudit}
+                        disabled={!hasApiKey}
+                        title="이전 AI 감사 이후 본문을 수정한 학생만 빠르게 재감사합니다"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#0F766E] bg-[#F0FDFA] px-2.5 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-[#CCFBF1] disabled:opacity-45 transition-colors tabular-nums"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        변경분 재감사 ({dirtyStudentCount}명)
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onRunAiAudit(false)}
                       disabled={!hasApiKey || kpi.totalStudents === 0}
-                      title={!hasApiKey ? '상단에서 API 키를 입력하세요' : 'Stage 1~3 AI 문맥 감사 시작'}
+                      title={aiTooltip}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-45 transition-colors"
                     >
                       <Bot className="h-3.5 w-3.5" />
@@ -235,6 +317,19 @@ export function AuditSummaryKpiBar({
               <Download className="h-3.5 w-3.5 text-[#047857]" />
               NEIS CSV
             </button>
+
+            {onExportXlsx && (
+              <button
+                type="button"
+                onClick={onExportXlsx}
+                disabled={kpi.totalStudents === 0 || isExportingXlsx}
+                title="원본 열을 보존하고 실명을 로컬 재결합한 엑셀(.xlsx) 워크북을 내려받습니다"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#059669] bg-[#ECFDF5] px-2.5 py-1.5 text-xs font-semibold text-[#047857] hover:bg-[#D1FAE5] disabled:opacity-45 transition-colors"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                {isExportingXlsx ? '생성 중...' : 'NEIS XLSX'}
+              </button>
+            )}
 
             <button
               type="button"
