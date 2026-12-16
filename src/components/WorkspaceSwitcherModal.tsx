@@ -1,16 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { FolderKanban, FolderOpen, Save, Trash2, X } from 'lucide-react';
+import { FolderKanban, FolderOpen, Link2, Save, Trash2, X } from 'lucide-react';
 import { SCHOOL_LEVEL_LABELS } from '../constants/neisPresets';
 import type { DraftAutoSaveSnapshot } from '../types/neisAudit';
+import {
+  extractRowsWithColumnMapping,
+  inferColumnMapping,
+  loadSpreadsheetOrCsvPreview,
+} from '../services/csv/excelWorkbookParser';
+import type { RawImportedStudentRow } from '../services/local/localAnonymizer';
 
 interface WorkspaceSwitcherModalProps {
   open: boolean;
   hasActiveRecords: boolean;
+  hasLocalRoster?: boolean;
   defaultTitle: string;
   workspaces: DraftAutoSaveSnapshot[];
   onSaveCurrentWorkspace: (title: string) => Promise<void>;
   onLoadWorkspace: (ws: DraftAutoSaveSnapshot) => void;
   onDeleteWorkspace: (sessionId: string) => Promise<void>;
+  onReattachRosterRows?: (rows: RawImportedStudentRow[], fileName: string) => void;
   onClose: () => void;
 }
 
@@ -22,17 +30,43 @@ interface WorkspaceSwitcherModalProps {
 export function WorkspaceSwitcherModal({
   open,
   hasActiveRecords,
+  hasLocalRoster = true,
   defaultTitle,
   workspaces,
   onSaveCurrentWorkspace,
   onLoadWorkspace,
   onDeleteWorkspace,
+  onReattachRosterRows,
   onClose,
 }: WorkspaceSwitcherModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const rosterFileInputRef = useRef<HTMLInputElement | null>(null);
   const pressedOutsideRef = useRef(false);
   const [titleInput, setTitleInput] = useState(defaultTitle);
   const [saving, setSaving] = useState(false);
+  const [reattachError, setReattachError] = useState<string | null>(null);
+
+  const handleRosterFile = async (file: File) => {
+    setReattachError(null);
+    try {
+      const preview = await loadSpreadsheetOrCsvPreview(file);
+      const sheet = preview.sheets[0];
+      if (!sheet || sheet.rows.length === 0) {
+        setReattachError('명부 파일에서 유효한 행을 찾지 못했습니다.');
+        return;
+      }
+      const mapping = inferColumnMapping(sheet.rows, 0);
+      const rows = extractRowsWithColumnMapping(sheet.rows, mapping);
+      if (rows.length === 0) {
+        setReattachError('명부 파일에서 학생 행을 추출하지 못했습니다.');
+        return;
+      }
+      onReattachRosterRows?.(rows, file.name);
+      onClose();
+    } catch (err) {
+      setReattachError(err instanceof Error ? err.message : '명부 파일을 읽지 못했습니다.');
+    }
+  };
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -112,6 +146,41 @@ export function WorkspaceSwitcherModal({
       </div>
 
       <div className="flex-1 overflow-y-auto bg-[#F6F7F9] p-5 space-y-4">
+        {/* 익명 복구 세션용 로컬 실명 명부 안전 재결합 카드 */}
+        {hasActiveRecords && !hasLocalRoster && onReattachRosterRows && (
+          <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#92400E]">
+              <Link2 className="h-4 w-4" />
+              익명 복구 세션 — 원본 명부 파일로 로컬 실명 재결합
+            </div>
+            <p className="text-xs text-[#78350F] leading-relaxed">
+              Zero-PII 원칙에 따라 복구된 세션에는 실명·학번이 비어 있습니다. 원본 엑셀(.xlsx) 또는 CSV를 다시 선택하면 <strong>지금까지 수정한 본문·예외승인·교차의견은 100% 유지</strong>한 채 브라우저 메모리 실명만 재연결해 NEIS XLSX/CSV로 내려받을 수 있습니다.
+            </p>
+            <input
+              ref={rosterFileInputRef}
+              type="file"
+              accept=".xlsx,.csv,.tsv,.txt"
+              className="sr-only"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleRosterFile(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => rosterFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#92400E] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#78350F]"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              원본 명부(.xlsx / .csv) 선택해 실명 재결합
+            </button>
+            {reattachError && (
+              <p className="text-xs font-semibold text-[#B91C1C]">{reattachError}</p>
+            )}
+          </div>
+        )}
+
         {hasActiveRecords && (
           <form
             onSubmit={handleSave}

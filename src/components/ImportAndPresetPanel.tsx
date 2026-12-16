@@ -38,10 +38,11 @@ interface ImportAndPresetPanelProps {
   onDismissDraftSnapshot: () => void;
   onFilePreviewReady: (preview: TabularPreviewData) => void;
   onImportRows: (rows: RawImportedStudentRow[], metaLabel: string) => void;
-  onLoadSampleDataset: () => void;
+  onLoadSampleDataset: (level?: SchoolLevel) => void;
   onOpenPeerReviewModal: () => void;
   savedWorkspaceCount?: number;
   onOpenWorkspaceModal?: () => void;
+  onOpenPolicyGuide?: () => void;
 }
 
 export function ImportAndPresetPanel({
@@ -58,6 +59,7 @@ export function ImportAndPresetPanel({
   onOpenPeerReviewModal,
   savedWorkspaceCount = 0,
   onOpenWorkspaceModal,
+  onOpenPolicyGuide,
 }: ImportAndPresetPanelProps) {
   const [importTab, setImportTab] = useState<'FILE' | 'PASTE'>('FILE');
   const [pasteText, setPasteText] = useState('');
@@ -318,10 +320,39 @@ export function ImportAndPresetPanel({
               <UsersRound className="h-4 w-4" />
               교차점검 패키지 열기
             </button>
+            {onOpenPolicyGuide && (
+              <button
+                type="button"
+                onClick={onOpenPolicyGuide}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC] transition-colors"
+              >
+                기재요령 퀵 가이드
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
-                onLoadSampleDataset();
+                onLoadSampleDataset('ELEMENTARY');
+                setExpandedWhenLoaded(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF2F7] transition-colors"
+            >
+              초등 샘플(10명)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onLoadSampleDataset('MIDDLE');
+                setExpandedWhenLoaded(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF2F7] transition-colors"
+            >
+              중등 샘플(10명)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onLoadSampleDataset('HIGH');
                 setExpandedWhenLoaded(false);
               }}
               className="inline-flex items-center gap-2 rounded-lg bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#162C49] transition-colors"

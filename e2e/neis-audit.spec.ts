@@ -45,11 +45,28 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     await page.keyboard.press('Alt+ArrowDown');
     await expect(page.getByRole('heading', { name: '학생 02' })).toBeVisible();
 
-    // 스크린샷 1: v3.0 업그레이드 메인 2-Pane 워크스페이스
+    // 스크린샷 1: v4.0 업그레이드 라이트 메인 2-Pane 워크스페이스
     await page.screenshot({
-      path: '/Users/kimhongnyeon/.gemini/antigravity/brain/a0411fff-cda4-44fb-9696-b99777cfc3f1/screenshot_workspace_v3.png',
+      path: '/Users/kimhongnyeon/.gemini/antigravity/brain/a0411fff-cda4-44fb-9696-b99777cfc3f1/screenshot_workspace_v4_light.png',
       fullPage: false,
     });
+
+    // 4.5) 다크 테마 & 에디터 글자 크기 확대 토글 검증 + 다크 스크린샷
+    await page.getByRole('button', { name: '다크 테마로 전환' }).click();
+    await expect(page.locator('html')).toHaveClass(/theme-dark/);
+    await page.waitForTimeout(260);
+    await page.screenshot({
+      path: '/Users/kimhongnyeon/.gemini/antigravity/brain/a0411fff-cda4-44fb-9696-b99777cfc3f1/screenshot_workspace_v4_dark.png',
+      fullPage: false,
+    });
+    await page.getByRole('button', { name: '라이트 테마로 전환' }).click();
+
+    // 4.6) 오프라인 학급 통계 대시보드 확인
+    await page.getByRole('button', { name: '학급 통계' }).click();
+    const analyticsDialog = page.locator('dialog[open]');
+    await expect(analyticsDialog).toBeVisible();
+    await expect(analyticsDialog.getByText('NEIS 바이트 활용률 구간별 학생 분포')).toBeVisible();
+    await analyticsDialog.getByRole('button', { name: '학급 통계 닫기' }).click();
 
     // 5) 바이트 초과 학생 07 수정 → 즉시 재계산
     await page.getByRole('button', { name: '바이트 초과', exact: true }).click();
@@ -81,8 +98,9 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     await expect(liveSimBadge).toContainText('중복 문장 0건');
     await simDialog.getByRole('button', { name: '병렬 비교 닫기' }).click();
 
-    // 7) 교차점검 익명 패키지(.neisaudit.json) 다운로드 및 Zero-PII 검증
-    await page.getByRole('button', { name: '교차점검' }).click();
+    // 7) [점검 도구] → 교차점검 익명 패키지(.neisaudit.json) 다운로드 및 Zero-PII 검증
+    await page.getByRole('button', { name: /점검 도구/ }).click();
+    await page.getByRole('menuitem', { name: /교차점검 패키지/ }).click();
     const peerDialog = page.locator('dialog[open]');
     await expect(peerDialog).toBeVisible();
     await peerDialog.locator('#peer-reviewer-input').fill('박교차 교사');
@@ -97,9 +115,10 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     expect(peerJsonText).toContain('박교차 교사');
     await peerDialog.getByRole('button', { name: '교차점검 모달 닫기' }).click();
 
-    // 8) NEIS CSV, NEIS XLSX & 자체점검 결과서 .hwpx 다운로드 검증
+    // 8) [내보내기] 드롭다운 → NEIS CSV, NEIS XLSX & 자체점검 결과서 .hwpx 다운로드 검증
+    await page.getByRole('button', { name: '내보내기' }).click();
     const csvDownloadPromise = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'NEIS CSV' }).click();
+    await page.getByRole('menuitem', { name: /NEIS CSV/ }).click();
     const csvDownload = await csvDownloadPromise;
     const csvBuf = readFileSync((await csvDownload.path())!);
     expect(csvBuf[0]).toBe(0xef);
@@ -107,29 +126,39 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     expect(csvBuf[2]).toBe(0xbf);
     expect(csvBuf.toString('utf8')).toContain('김민수');
 
+    await page.getByRole('button', { name: '내보내기' }).click();
     const xlsxDownloadPromise = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'NEIS XLSX' }).click();
+    await page.getByRole('menuitem', { name: /NEIS XLSX/ }).click();
     const xlsxDownload = await xlsxDownloadPromise;
     expect(xlsxDownload.suggestedFilename()).toContain('.xlsx');
     const xlsxBuf = readFileSync((await xlsxDownload.path())!);
     expect(xlsxBuf[0]).toBe(0x50);
     expect(xlsxBuf[1]).toBe(0x4b);
 
+    await page.getByRole('button', { name: '내보내기' }).click();
     const hwpxDownloadPromise = page.waitForEvent('download');
-    await page.getByRole('button', { name: /자체점검 결과서 \.hwpx/ }).click();
+    await page.getByRole('menuitem', { name: /자체점검 결과서/ }).click();
     const hwpxDownload = await hwpxDownloadPromise;
     const hwpxBuf = readFileSync((await hwpxDownload.path())!);
     expect(hwpxBuf[0]).toBe(0x50);
     expect(hwpxBuf[1]).toBe(0x4b);
     expect(hwpxBuf[8]).toBe(0x00);
 
-    // 8.5) 중복 그룹 클러스터 모달 & 집중 붙여넣기 & 멀티 워크스페이스 저장 확인
-    await page.getByRole('button', { name: /중복 그룹/ }).click();
+    // 8.5) [점검 도구] → 중복 그룹 클러스터, 전체 찾기/바꾸기, 집중 붙여넣기, 워크스페이스 저장 확인
+    await page.getByRole('button', { name: /점검 도구/ }).click();
+    await page.getByRole('menuitem', { name: /중복 그룹 클러스터/ }).click();
     const clusterDialog = page.locator('dialog[open]');
     await expect(clusterDialog).toBeVisible();
     await clusterDialog.getByRole('button', { name: '중복 클러스터 닫기' }).click();
 
-    await page.getByRole('button', { name: '집중 붙여넣기' }).click();
+    await page.getByRole('button', { name: /점검 도구/ }).click();
+    await page.getByRole('menuitem', { name: /학급 전체 찾기 및 바꾸기/ }).click();
+    const findDialog = page.locator('dialog[open]');
+    await expect(findDialog).toBeVisible();
+    await findDialog.getByRole('button', { name: '찾기 및 바꾸기 닫기' }).click();
+
+    await page.getByRole('button', { name: /점검 도구/ }).click();
+    await page.getByRole('menuitem', { name: /NEIS 집중 붙여넣기/ }).click();
     const focusDialog = page.locator('dialog[open]');
     await expect(focusDialog).toBeVisible();
     await focusDialog.getByRole('button', { name: '집중 붙여넣기 닫기' }).click();

@@ -330,6 +330,12 @@ export type StudentFilterKey =
   | 'UNRESOLVED'
   | 'RESOLVED';
 
+export type StudentSortKey =
+  | 'INDEX_ASC'
+  | 'ISSUES_DESC'
+  | 'BYTES_DESC'
+  | 'UNRESOLVED_FIRST';
+
 export interface SheetMatrix {
   name: string;
   rows: string[][];

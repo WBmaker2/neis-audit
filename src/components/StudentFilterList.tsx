@@ -1,4 +1,5 @@
 import {
+  ArrowUpDown,
   CheckCircle2,
   CopyCheck,
   Eye,
@@ -18,6 +19,7 @@ import type {
   SimilarityPair,
   StudentFilterKey,
   StudentRecordRow,
+  StudentSortKey,
 } from '../types/neisAudit';
 import { getActiveStudentFindings } from '../services/local/auditSelectors';
 import { formatStudentDisplayLabel } from '../services/local/localAnonymizer';
@@ -36,6 +38,11 @@ interface StudentFilterListProps {
   onSelectStudent: (anonId: string) => void;
   activeFilter: StudentFilterKey;
   onSelectFilter: (filter: StudentFilterKey) => void;
+  sortKey?: StudentSortKey;
+  onChangeSortKey?: (sort: StudentSortKey) => void;
+  distinctClasses?: string[];
+  classFilter?: string;
+  onChangeClassFilter?: (cls: string) => void;
   searchQuery: string;
   onSearchQueryChange: (q: string) => void;
   showRealNames: boolean;
@@ -67,6 +74,11 @@ export function StudentFilterList({
   onSelectStudent,
   activeFilter,
   onSelectFilter,
+  sortKey = 'INDEX_ASC',
+  onChangeSortKey,
+  distinctClasses = [],
+  classFilter = '',
+  onChangeClassFilter,
   searchQuery,
   onSearchQueryChange,
   showRealNames,
@@ -123,14 +135,61 @@ export function StudentFilterList({
             </button>
           ))}
         </div>
+        {/* 다학급 반별 필터 칩 (2개 반 이상 감지 시 자동 표시) */}
+        {distinctClasses.length >= 2 && onChangeClassFilter && (
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeClassFilter('')}
+              className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                classFilter === ''
+                  ? 'bg-[#0F172A] text-white'
+                  : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
+              }`}
+            >
+              전체 반
+            </button>
+            {distinctClasses.map((cls) => (
+              <button
+                key={cls}
+                type="button"
+                onClick={() => onChangeClassFilter(cls)}
+                className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition-colors tabular-nums ${
+                  classFilter === cls
+                    ? 'bg-[#1E3A5F] text-white'
+                    : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
+                }`}
+              >
+                {cls.includes('-') ? `${cls}반` : `${cls}반`}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Count header */}
-      <div className="flex items-center justify-between border-b border-[#EEF1F6] bg-[#F8FAFC] px-3.5 py-1.5 text-[11px] font-medium text-[#475569]">
+      {/* Count + Sort header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[#EEF1F6] bg-[#F8FAFC] px-3.5 py-1.5 text-[11px] font-medium text-[#475569]">
         <span className="tabular-nums">
           표시 {filteredRecords.length}명 / 전체 {records.length}명
         </span>
-        <span>{showRealNames ? '로컬 실명 표시 중' : '익명 번호 모드'}</span>
+        {onChangeSortKey ? (
+          <label className="inline-flex items-center gap-1">
+            <ArrowUpDown className="h-3 w-3 text-[#64748B]" />
+            <select
+              aria-label="학생 목록 정렬 기준"
+              value={sortKey}
+              onChange={(e) => onChangeSortKey(e.target.value as StudentSortKey)}
+              className="bg-transparent text-[11px] font-semibold text-[#334155] focus:outline-none cursor-pointer"
+            >
+              <option value="INDEX_ASC">번호순</option>
+              <option value="ISSUES_DESC">위반 많은 순</option>
+              <option value="BYTES_DESC">바이트 높은 순</option>
+              <option value="UNRESOLVED_FIRST">미해결 우선</option>
+            </select>
+          </label>
+        ) : (
+          <span>{showRealNames ? '로컬 실명 표시 중' : '익명 번호 모드'}</span>
+        )}
       </div>
 
       {/* Scrollable student rows */}

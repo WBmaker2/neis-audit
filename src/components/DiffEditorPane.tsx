@@ -9,7 +9,7 @@ import {
   ClipboardCopy,
   CopyCheck,
   Crosshair,
-  MessageSquareText,
+  GitCompareArrows,
   Redo2,
   RotateCcw,
   ShieldAlert,
@@ -36,6 +36,8 @@ import { getActiveStudentFindings } from '../services/local/auditSelectors';
 import { makeFindingKey } from '../services/local/forbiddenRuleEngine';
 import { formatStudentDisplayLabel } from '../services/local/localAnonymizer';
 import { computeWordDiff } from '../services/local/textDiff';
+import { AuditHighlightPreview } from './editor/AuditHighlightPreview';
+import { PeerCommentSection } from './editor/PeerCommentSection';
 
 interface DiffEditorPaneProps {
   record: StudentRecordRow | null;
@@ -82,13 +84,6 @@ interface DiffEditorPaneProps {
   onOpenSimilarityModal: (pair: SimilarityPair) => void;
 }
 
-interface HighlightSpan {
-  start: number;
-  end: number;
-  kind: 'forbidden' | 'ending' | 'special' | 'typo';
-  tooltip: string;
-}
-
 export function DiffEditorPane({
   record,
   rosterMap,
@@ -124,6 +119,7 @@ export function DiffEditorPane({
 }: DiffEditorPaneProps) {
   const [copied, setCopied] = useState(false);
   const [rewriteMode, setRewriteMode] = useState<RewriteMode>('MINIMAL_FIX');
+  const [showOriginalDiff, setShowOriginalDiff] = useState(false);
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const focusRangeInEditor = (start: number, end: number) => {
@@ -146,102 +142,15 @@ export function DiffEditorPane({
     }
   };
 
-  const highlightNodes = useMemo(() => {
-    if (!record) return null;
-    const text = record.editedText;
-    const spans: HighlightSpan[] = [];
-
-    for (const m of localFlags?.regexMatches ?? []) {
-      const key = makeFindingKey(record.anonId, 'REGEX', m.matchedText);
-      if (dismissedKeySet.has(key)) continue;
-      spans.push({
-        start: m.start,
-        end: m.end,
-        kind: 'forbidden',
-        tooltip: `[${m.categoryLabel}] ${m.reason}`,
-      });
-    }
-    for (const s of localFlags?.specialCharIssues ?? []) {
-      spans.push({
-        start: s.start,
-        end: s.end,
-        kind: 'special',
-        tooltip: s.reason,
-      });
-    }
-    for (const t of localFlags?.typoIssues ?? []) {
-      const key = makeFindingKey(record.anonId, 'TYPO', t.matchedText);
-      if (dismissedKeySet.has(key)) continue;
-      spans.push({
-        start: t.start,
-        end: t.end,
-        kind: 'typo',
-        tooltip: `[오타] "${t.matchedText}" → "${t.suggestion}" (${t.reason})`,
-      });
-    }
-    for (const e of localFlags?.endingViolations ?? []) {
-      const endingLen = Math.min(e.matchedEnding.length, e.end - e.start);
-      spans.push({
-        start: Math.max(e.start, e.end - endingLen),
-        end: e.end,
-        kind: 'ending',
-        tooltip: e.reason,
-      });
-    }
-
-    const priority = { forbidden: 4, special: 3, typo: 2, ending: 1 };
-    spans.sort(
-      (a, b) =>
-        a.start - b.start || priority[b.kind] - priority[a.kind] || b.end - a.end
-    );
-
-    const nonOverlapping: HighlightSpan[] = [];
-    let lastEnd = 0;
-    for (const sp of spans) {
-      if (sp.start >= lastEnd && sp.end > sp.start) {
-        nonOverlapping.push(sp);
-        lastEnd = sp.end;
-      }
-    }
-
-    const parts: React.ReactNode[] = [];
-    let cursor = 0;
-    nonOverlapping.forEach((sp, idx) => {
-      if (sp.start > cursor) {
-        parts.push(<span key={`t-${idx}`}>{text.slice(cursor, sp.start)}</span>);
-      }
-      const cls =
-        sp.kind === 'forbidden'
-          ? 'mark-forbidden'
-          : sp.kind === 'special'
-            ? 'mark-special'
-            : sp.kind === 'typo'
-              ? 'mark-typo'
-              : 'mark-ending';
-      parts.push(
-        <mark key={`m-${idx}`} className={cls} title={sp.tooltip}>
-          {text.slice(sp.start, sp.end)}
-        </mark>
-      );
-      cursor = sp.end;
-    });
-    if (cursor < text.length) {
-      parts.push(<span key="tail">{text.slice(cursor)}</span>);
-    }
-
-    return parts;
-  }, [record, localFlags, dismissedKeySet]);
-
   const diffSegments = useMemo(() => {
     if (!record || !rewriteSuggestion) return [];
     return computeWordDiff(record.editedText, rewriteSuggestion.suggestedText);
   }, [record, rewriteSuggestion]);
 
-  const peerSuggestionDiff = useMemo(() => {
-    if (!record || !peerComment?.suggestedText?.trim()) return [];
-    if (peerComment.suggestedText.trim() === record.editedText.trim()) return [];
-    return computeWordDiff(record.editedText, peerComment.suggestedText);
-  }, [record, peerComment?.suggestedText]);
+  const originalVsEditedDiff = useMemo(() => {
+    if (!record || !showOriginalDiff || record.editedText === record.originalText) return [];
+    return computeWordDiff(record.originalText, record.editedText);
+  }, [record, showOriginalDiff]);
 
   if (!record) {
     return (
@@ -373,14 +282,28 @@ export function DiffEditorPane({
               </button>
 
               {isModified && (
-                <button
-                  type="button"
-                  onClick={() => onResetToOriginal(record.anonId)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#DCE2EC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#475569] hover:text-[#0F172A]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  원문 복원
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowOriginalDiff((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      showOriginalDiff
+                        ? 'border-[#1E3A5F] bg-[#EEF2F7] text-[#1E3A5F]'
+                        : 'border-[#DCE2EC] bg-white text-[#475569] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    <GitCompareArrows className="h-3.5 w-3.5" />
+                    원문 대비 Diff
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onResetToOriginal(record.anonId)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#DCE2EC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#475569] hover:text-[#0F172A]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    원문 복원
+                  </button>
+                </>
               )}
 
               <button
@@ -455,35 +378,46 @@ export function DiffEditorPane({
             </div>
           )}
 
-          {/* Highlighted Audit Overlay Preview */}
-          <div className="mt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <span className="text-xs font-semibold text-[#334155]">
-                1차 위반·오타·어미 실시간 하이라이트 미리보기
-              </span>
-              <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#475569]">
-                <span className="inline-flex items-center gap-1">
-                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#FEE2E2] border border-[#DC2626]" />
-                  금지어
+          {/* 원문 대비 내 수정 내역 Diff 비교 (토글 시 표시) */}
+          {showOriginalDiff && isModified && originalVsEditedDiff.length > 0 && (
+            <div className="mt-4 rounded-xl border border-[#93C5FD] bg-[#EFF6FF]/60 p-3.5">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="text-xs font-bold text-[#1E3A5F]">
+                  최초 원문 ↔ 현재 수정본 Diff 비교
                 </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#FEF3C7] border border-[#D97706]" />
-                  어미 오류
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#E0F2FE] border border-[#0284C7]" />
-                  단골 오타
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#EDE9FE] border border-[#7C3AED]" />
-                  특수문자·공백
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowOriginalDiff(false)}
+                  className="text-[11px] font-semibold text-[#475569] hover:text-[#0F172A]"
+                >
+                  닫기
+                </button>
+              </div>
+              <div className="audit-editor-readable rounded-lg border border-[#BFDBFE] bg-white p-3 text-sm leading-7 whitespace-pre-wrap break-words">
+                {originalVsEditedDiff.map((seg, idx) =>
+                  seg.type === 'delete' ? (
+                    <del key={idx} className="diff-del">
+                      {seg.value}
+                    </del>
+                  ) : seg.type === 'insert' ? (
+                    <ins key={idx} className="diff-ins no-underline">
+                      {seg.value}
+                    </ins>
+                  ) : (
+                    <span key={idx}>{seg.value}</span>
+                  )
+                )}
               </div>
             </div>
-            <div className="rounded-xl border border-[#DCE2EC] bg-[#F8FAFC] p-3.5 text-sm leading-7 text-[#0F172A] whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
-              {highlightNodes}
-            </div>
-          </div>
+          )}
+
+          {/* Highlighted Audit Overlay Preview */}
+          <AuditHighlightPreview
+            anonId={record.anonId}
+            text={record.editedText}
+            localFlags={localFlags}
+            dismissedKeySet={dismissedKeySet}
+          />
 
           {/* Live Textarea Editor */}
           <div className="mt-4">
@@ -993,149 +927,13 @@ export function DiffEditorPane({
         </section>
 
         {/* 교차점검(Peer Review) 메모 및 수정 문구 제안 섹션 */}
-        <section
-          aria-label="교차점검 의견 메모"
-          className="rounded-2xl border border-[#DCE2EC] bg-white p-4 sm:p-5 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <MessageSquareText className="h-4 w-4 text-[#1E3A5F]" />
-              <h3 className="text-xs font-bold text-[#0F172A]">
-                교차점검 의견 메모 및 수정 제안 (익명 패키지 · 자체점검 결과서 반영)
-              </h3>
-            </div>
-            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={peerComment?.approved ?? false}
-                onChange={(e) =>
-                  onUpdatePeerComment(
-                    record.anonId,
-                    peerComment?.note ?? '',
-                    e.target.checked,
-                    peerComment?.suggestedText
-                  )
-                }
-                className="rounded accent-[#047857]"
-              />
-              2차 교차확인 완료
-            </label>
-          </div>
-
-          <input
-            type="text"
-            value={peerComment?.note ?? ''}
-            onChange={(e) =>
-              onUpdatePeerComment(
-                record.anonId,
-                e.target.value,
-                peerComment?.approved ?? false,
-                peerComment?.suggestedText
-              )
-            }
-            placeholder="동료 교사에게 전달할 보완 의견이나 확인 메모를 입력하세요 (실명 입력 금지)..."
-            className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white"
-          />
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="peer-suggested-text"
-                className="text-[11px] font-semibold text-[#475569]"
-              >
-                동료 수정 제안 문구 (선택 · 병합 시 담당 교사가 Diff 확인 후 1클릭 수락 가능)
-              </label>
-              {!peerComment?.suggestedText && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdatePeerComment(
-                      record.anonId,
-                      peerComment?.note ?? '',
-                      peerComment?.approved ?? false,
-                      record.editedText
-                    )
-                  }
-                  className="text-[11px] font-semibold text-[#1E3A5F] hover:underline"
-                >
-                  현재 본문 가져와 수정 제안 작성
-                </button>
-              )}
-            </div>
-            <textarea
-              id="peer-suggested-text"
-              rows={2}
-              value={peerComment?.suggestedText ?? ''}
-              onChange={(e) =>
-                onUpdatePeerComment(
-                  record.anonId,
-                  peerComment?.note ?? '',
-                  peerComment?.approved ?? false,
-                  e.target.value
-                )
-              }
-              placeholder="교차점검자가 직접 다듬은 제안 문구를 남기려면 여기에 입력하세요..."
-              className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs leading-relaxed text-[#0F172A] focus:bg-white"
-            />
-          </div>
-
-          {peerSuggestionDiff.length > 0 && peerComment?.suggestedText && (
-            <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5]/60 p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-[#065F46]">
-                  도착한 동료 수정 제안 Diff 미리보기
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdatePeerComment(
-                        record.anonId,
-                        peerComment.note,
-                        peerComment.approved,
-                        ''
-                      )
-                    }
-                    className="rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#475569] hover:bg-[#F8FAFC]"
-                  >
-                    제안 비우기
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onChangeText(record.anonId, peerComment.suggestedText!, true);
-                      onUpdatePeerComment(
-                        record.anonId,
-                        peerComment.note,
-                        true,
-                        ''
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md bg-[#047857] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#065F46]"
-                  >
-                    <Check className="h-3 w-3" />
-                    동료 제안 수락·적용
-                  </button>
-                </div>
-              </div>
-              <div className="rounded-lg border border-[#A7F3D0] bg-white p-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words">
-                {peerSuggestionDiff.map((seg, idx) =>
-                  seg.type === 'delete' ? (
-                    <del key={idx} className="diff-del">
-                      {seg.value}
-                    </del>
-                  ) : seg.type === 'insert' ? (
-                    <ins key={idx} className="diff-ins no-underline">
-                      {seg.value}
-                    </ins>
-                  ) : (
-                    <span key={idx}>{seg.value}</span>
-                  )
-                )}
-              </div>
-            </div>
-          )}
-        </section>
+        <PeerCommentSection
+          anonId={record.anonId}
+          editedText={record.editedText}
+          peerComment={peerComment}
+          onUpdatePeerComment={onUpdatePeerComment}
+          onAcceptSuggestion={(anonId, suggestedText) => onChangeText(anonId, suggestedText, true)}
+        />
       </div>
     </main>
   );

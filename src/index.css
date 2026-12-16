@@ -133,6 +133,195 @@ dialog[open] {
   padding: 0 2px;
 }
 
+/* 에디터 글자 크기 확대 모드 (교사 가독성 옵션) */
+html.editor-font-lg #neis-draft-editor,
+html.editor-font-lg .audit-editor-readable {
+  font-size: 16px !important;
+  line-height: 1.9 !important;
+}
+
+/* 야간 마감용 다크 테마 (인쇄 시에는 강제 라이트 A4 유지) */
+html.theme-dark {
+  color-scheme: dark;
+  --surface-canvas: #0B1120;
+  --surface-paper: #111827;
+  --surface-muted: #1E293B;
+  --ink-primary: #F1F5F9;
+  --ink-secondary: #CBD5E1;
+  --ink-tertiary: #94A3B8;
+  --border-hairline: #283548;
+  --accent-navy: #60A5FA;
+  --accent-navy-hover: #3B82F6;
+}
+
+html.theme-dark * {
+  scrollbar-color: #334155 transparent;
+}
+
+html.theme-dark .no-print,
+html.theme-dark .bg-\[\#F6F7F9\] {
+  background-color: #0B1120 !important;
+  color: #F1F5F9;
+}
+
+html.theme-dark .bg-white,
+html.theme-dark dialog:modal {
+  background-color: #111827 !important;
+  color: #F1F5F9 !important;
+}
+
+html.theme-dark button.bg-white,
+html.theme-dark select.bg-white,
+html.theme-dark input.bg-white,
+html.theme-dark textarea.bg-white {
+  background-color: #1A2436 !important;
+  color: #F1F5F9 !important;
+}
+
+html.theme-dark button.bg-white:hover {
+  background-color: #243249 !important;
+}
+
+html.theme-dark aside button.bg-white {
+  background-color: #111827 !important;
+}
+
+html.theme-dark aside button.bg-white:hover {
+  background-color: #1E293B !important;
+}
+
+html.theme-dark .bg-\[\#F8FAFC\],
+html.theme-dark .bg-\[\#F1F5F9\],
+html.theme-dark .bg-\[\#EEF2F7\] {
+  background-color: #1E293B !important;
+}
+
+html.theme-dark .bg-\[\#EFF6FF\] {
+  background-color: #172554 !important;
+}
+
+html.theme-dark .bg-\[\#ECFDF5\],
+html.theme-dark .bg-\[\#ECFDF5\]\/60 {
+  background-color: rgba(6, 78, 59, 0.35) !important;
+}
+
+html.theme-dark .bg-\[\#FEF2F2\],
+html.theme-dark .bg-\[\#FEF2F2\]\/60 {
+  background-color: rgba(127, 29, 29, 0.35) !important;
+}
+
+html.theme-dark .bg-\[\#FFFBEB\] {
+  background-color: rgba(120, 53, 15, 0.35) !important;
+}
+
+html.theme-dark .bg-\[\#EEF2FF\] {
+  background-color: rgba(49, 46, 129, 0.4) !important;
+}
+
+html.theme-dark .bg-\[\#F0F9FF\] {
+  background-color: rgba(12, 74, 110, 0.38) !important;
+}
+
+html.theme-dark .bg-\[\#F5F3FF\] {
+  background-color: rgba(76, 29, 149, 0.38) !important;
+}
+
+html.theme-dark .bg-\[\#F0FDFA\] {
+  background-color: rgba(19, 78, 74, 0.4) !important;
+}
+
+html.theme-dark .text-\[\#0F172A\] {
+  color: #F1F5F9 !important;
+}
+
+html.theme-dark .text-\[\#334155\],
+html.theme-dark .text-\[\#475569\] {
+  color: #CBD5E1 !important;
+}
+
+html.theme-dark .text-\[\#64748B\] {
+  color: #94A3B8 !important;
+}
+
+html.theme-dark .text-\[\#1E3A5F\] {
+  color: #93C5FD !important;
+}
+
+html.theme-dark .text-\[\#991B1B\],
+html.theme-dark .text-\[\#B91C1C\],
+html.theme-dark .text-\[\#7F1D1D\] {
+  color: #FCA5A5 !important;
+}
+
+html.theme-dark .text-\[\#92400E\],
+html.theme-dark .text-\[\#78350F\],
+html.theme-dark .text-\[\#B45309\] {
+  color: #FCD34D !important;
+}
+
+html.theme-dark .text-\[\#047857\],
+html.theme-dark .text-\[\#065F46\] {
+  color: #6EE7B7 !important;
+}
+
+html.theme-dark .text-\[\#3730A3\],
+html.theme-dark .text-\[\#312E81\] {
+  color: #A5B4FC !important;
+}
+
+html.theme-dark .text-\[\#075985\],
+html.theme-dark .text-\[\#0C4A6E\] {
+  color: #7DD3FC !important;
+}
+
+html.theme-dark .text-\[\#5B21B6\],
+html.theme-dark .text-\[\#4C1D95\],
+html.theme-dark .text-\[\#6D28D9\] {
+  color: #C4B5FD !important;
+}
+
+html.theme-dark .border-\[\#DCE2EC\],
+html.theme-dark .border-\[\#CBD5E1\],
+html.theme-dark .border-\[\#EEF1F6\],
+html.theme-dark .border-\[\#E2E8F0\],
+html.theme-dark .divide-\[\#EEF1F6\] > :not([hidden]) ~ :not([hidden]) {
+  border-color: #283548 !important;
+}
+
+html.theme-dark .bg-\[\#E2E8F0\] {
+  background-color: #283548 !important;
+}
+
+html.theme-dark .mark-forbidden {
+  background-color: rgba(220, 38, 38, 0.35);
+  color: #FECACA;
+}
+
+html.theme-dark .mark-ending {
+  background-color: rgba(217, 119, 6, 0.35);
+  color: #FDE68A;
+}
+
+html.theme-dark .mark-typo {
+  background-color: rgba(2, 132, 199, 0.35);
+  color: #BAE6FD;
+}
+
+html.theme-dark .mark-special {
+  background-color: rgba(124, 58, 237, 0.35);
+  color: #DDD6FE;
+}
+
+html.theme-dark .diff-del {
+  background-color: rgba(220, 38, 38, 0.35);
+  color: #FECACA;
+}
+
+html.theme-dark .diff-ins {
+  background-color: rgba(5, 150, 105, 0.35);
+  color: #A7F3D0;
+}
+
 /* A4 Print-only report layout (PDF 저장용) */
 .print-only-report {
   display: none;

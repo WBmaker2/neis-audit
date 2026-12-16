@@ -62,7 +62,8 @@ export function PrintableAuditReport({
               <td className="border border-[#94A3B8] px-2.5 py-1.5 w-[32%]">{today}</td>
               <th className="border border-[#94A3B8] bg-[#EEF2F7] px-2.5 py-1.5 w-[18%]">학교급·영역</th>
               <td className="border border-[#94A3B8] px-2.5 py-1.5 w-[32%]">
-                {SCHOOL_LEVEL_LABELS[config.schoolLevel]} / {config.sectionName}
+                {SCHOOL_LEVEL_LABELS[config.schoolLevel]} / {config.sectionName} (
+                {config.endingPolicy === 'FLEXIBLE' ? '유연 어미' : '명사형 어미'})
               </td>
             </tr>
             <tr>
@@ -90,8 +91,8 @@ export function PrintableAuditReport({
       </section>
 
       <section className="mb-5">
-        <h2 className="text-[12pt] font-bold text-[#1E3A5F] mb-2">2. 유형별 점검 요약</h2>
-        <table className="w-full border-collapse border border-[#94A3B8] text-[9.5pt] text-center">
+        <h2 className="text-[12pt] font-bold text-[#1E3A5F] mb-2">2. 유형별 점검 요약 및 바이트 분포</h2>
+        <table className="w-full border-collapse border border-[#94A3B8] text-[9.5pt] text-center mb-3">
           <thead>
             <tr className="bg-[#EEF2F7]">
               <th className="border border-[#94A3B8] px-2 py-1.5">1차 금지어</th>
@@ -113,6 +114,43 @@ export function PrintableAuditReport({
             </tr>
           </tbody>
         </table>
+
+        {(() => {
+          let overCnt = 0;
+          let nearCnt = 0;
+          let midCnt = 0;
+          let lowCnt = 0;
+          for (const r of records) {
+            const ratio = config.maxBytes > 0 ? r.byteCount / config.maxBytes : 0;
+            if (r.byteCount > config.maxBytes) overCnt += 1;
+            else if (ratio >= 0.9) nearCnt += 1;
+            else if (ratio >= 0.5) midCnt += 1;
+            else lowCnt += 1;
+          }
+          const totalSafe = Math.max(1, records.length);
+          return (
+            <table className="w-full border-collapse border border-[#94A3B8] text-[9pt] text-center">
+              <thead>
+                <tr className="bg-[#EEF2F7]">
+                  <th className="border border-[#94A3B8] px-2 py-1">바이트 활용 구간</th>
+                  <th className="border border-[#94A3B8] px-2 py-1">상한 초과</th>
+                  <th className="border border-[#94A3B8] px-2 py-1">상한 임박 (90~100%)</th>
+                  <th className="border border-[#94A3B8] px-2 py-1">적정 분량 (50~89%)</th>
+                  <th className="border border-[#94A3B8] px-2 py-1">분량 과소 (50% 미만)</th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                <tr>
+                  <th className="border border-[#94A3B8] bg-[#F8FAFC] px-2 py-1">학생 수 (비율)</th>
+                  <td className="border border-[#94A3B8] py-1">{overCnt}명 ({((overCnt / totalSafe) * 100).toFixed(1)}%)</td>
+                  <td className="border border-[#94A3B8] py-1">{nearCnt}명 ({((nearCnt / totalSafe) * 100).toFixed(1)}%)</td>
+                  <td className="border border-[#94A3B8] py-1">{midCnt}명 ({((midCnt / totalSafe) * 100).toFixed(1)}%)</td>
+                  <td className="border border-[#94A3B8] py-1">{lowCnt}명 ({((lowCnt / totalSafe) * 100).toFixed(1)}%)</td>
+                </tr>
+              </tbody>
+            </table>
+          );
+        })()}
       </section>
 
       {similarityPairs.length > 0 && (
@@ -157,20 +195,48 @@ export function PrintableAuditReport({
         </section>
       )}
 
-      {Object.keys(peerCommentsByAnonId).length > 0 && (
+      {Object.values(peerCommentsByAnonId).some(
+        (c) => c.approved || c.note.trim() || Boolean(c.suggestedText?.trim())
+      ) && (
         <section className="mb-5">
-          <h2 className="text-[12pt] font-bold text-[#1E3A5F] mb-1.5">교차점검 의견 요약</h2>
-          <ul className="list-disc pl-5 text-[9.5pt] space-y-0.5">
-            {Object.values(peerCommentsByAnonId)
-              .filter((c) => c.note.trim())
-              .slice(0, 15)
-              .map((c) => (
-                <li key={c.anonId}>
-                  <strong>{c.anonId}</strong> ({localFlagsByAnonId[c.anonId]?.byteInfo.totalBytes ?? 0}B):{' '}
-                  {c.note}
-                </li>
-              ))}
-          </ul>
+          <h2 className="text-[12pt] font-bold text-[#1E3A5F] mb-1.5">
+            교차점검 의견 및 2차 확인 증빙 내역
+          </h2>
+          <table className="w-full border-collapse border border-[#94A3B8] text-[9pt]">
+            <thead>
+              <tr className="bg-[#EEF2F7]">
+                <th className="border border-[#94A3B8] px-2 py-1">익명 번호</th>
+                <th className="border border-[#94A3B8] px-2 py-1">바이트</th>
+                <th className="border border-[#94A3B8] px-2 py-1">2차 확인</th>
+                <th className="border border-[#94A3B8] px-2 py-1">교차점검 의견</th>
+                <th className="border border-[#94A3B8] px-2 py-1">수정 제안</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.values(peerCommentsByAnonId)
+                .filter((c) => c.approved || c.note.trim() || Boolean(c.suggestedText?.trim()))
+                .slice(0, 20)
+                .map((c) => (
+                  <tr key={c.anonId}>
+                    <td className="border border-[#94A3B8] px-2 py-1 text-center font-semibold">
+                      {c.anonId}
+                    </td>
+                    <td className="border border-[#94A3B8] px-2 py-1 text-center tabular-nums">
+                      {localFlagsByAnonId[c.anonId]?.byteInfo.totalBytes ?? 0}B
+                    </td>
+                    <td className="border border-[#94A3B8] px-2 py-1 text-center">
+                      {c.approved ? '확인 완료' : '검토 중'}
+                    </td>
+                    <td className="border border-[#94A3B8] px-2 py-1">
+                      {c.note.trim() || '(별도 메모 없음)'}
+                    </td>
+                    <td className="border border-[#94A3B8] px-2 py-1 text-center">
+                      {c.suggestedText?.trim() ? '제안 있음' : '-'}
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
         </section>
       )}
 

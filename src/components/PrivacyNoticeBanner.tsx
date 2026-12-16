@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  ALargeSmall,
   BookMarked,
   CheckCircle2,
   Eye,
@@ -7,7 +8,9 @@ import {
   Info,
   KeyRound,
   Lock,
+  Moon,
   ShieldCheck,
+  Sun,
   Trash2,
   WifiOff,
 } from 'lucide-react';
@@ -33,6 +36,10 @@ interface PrivacyNoticeBannerProps {
     errorMessage: string | null;
   } | null;
   onPurgeAllTraces?: () => void;
+  darkMode?: boolean;
+  onToggleDarkMode?: () => void;
+  largeFont?: boolean;
+  onToggleLargeFont?: () => void;
 }
 
 export function PrivacyNoticeBanner({
@@ -51,6 +58,10 @@ export function PrivacyNoticeBanner({
   onChangeSchoolName,
   payloadPreview = null,
   onPurgeAllTraces,
+  darkMode = false,
+  onToggleDarkMode,
+  largeFont = false,
+  onToggleLargeFont,
 }: PrivacyNoticeBannerProps) {
   const [showKey, setShowKey] = useState(false);
   const [showPolicyDetail, setShowPolicyDetail] = useState(false);
@@ -130,6 +141,37 @@ export function PrivacyNoticeBanner({
                 {customTermCount}
               </span>
             </button>
+
+            {onToggleLargeFont && (
+              <button
+                type="button"
+                onClick={onToggleLargeFont}
+                title={largeFont ? '에디터 글자 크기 보통으로 전환' : '에디터 글자 크기 크게 보기'}
+                aria-label="에디터 글자 크기 전환"
+                aria-pressed={largeFont}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                  largeFont
+                    ? 'border-[#1E3A5F] bg-[#EEF2F7] text-[#1E3A5F]'
+                    : 'border-[#DCE2EC] bg-white text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                <ALargeSmall className="h-3.5 w-3.5" />
+                {largeFont ? '크게' : '글자'}
+              </button>
+            )}
+
+            {onToggleDarkMode && (
+              <button
+                type="button"
+                onClick={onToggleDarkMode}
+                title={darkMode ? '라이트 테마로 전환' : '야간 마감용 다크 테마로 전환'}
+                aria-label={darkMode ? '라이트 테마로 전환' : '다크 테마로 전환'}
+                aria-pressed={darkMode}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#DCE2EC] bg-white px-2 py-1.5 text-xs font-semibold text-[#475569] hover:bg-[#F6F7F9] hover:text-[#0F172A] transition-colors"
+              >
+                {darkMode ? <Sun className="h-3.5 w-3.5 text-[#F59E0B]" /> : <Moon className="h-3.5 w-3.5" />}
+              </button>
+            )}
 
             <button
               type="button"
