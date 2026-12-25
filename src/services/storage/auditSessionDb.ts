@@ -26,6 +26,7 @@ const DEFAULT_CHECKPOINT_KEY = 'latest-audit-checkpoint';
 const DEFAULT_DRAFT_SNAPSHOT_KEY = 'latest-anonymized-draft';
 
 const API_KEY_STORAGE_KEY = 'neis_audit_api_key_v1';
+const PUBLIC_PC_STORAGE = 'neis_audit_public_pc_v1';
 const TIER_ACK_STORAGE_KEY = 'neis_audit_tier_notice_ack_v1';
 const PAID_TIER_FLAG_KEY = 'neis_audit_paid_tier_v1';
 
@@ -168,23 +169,34 @@ export async function deleteCustomForbiddenTerm(id: string): Promise<void> {
 }
 
 /**
- * API 키 및 티어 정책 확인 상태 (localStorage)
+ * API 키 및 티어 정책 확인 상태
  */
+/** 공용 PC를 체크하면 창을 닫을 때 키를 지우고, 아니면 이 브라우저에 계속 기억한다. */
+export function loadPublicPcMode(): boolean {
+  try {
+    return localStorage.getItem(PUBLIC_PC_STORAGE) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function loadStoredApiKey(): string {
   try {
+    const sessionKey = sessionStorage.getItem(API_KEY_STORAGE_KEY);
+    if (sessionKey) return sessionKey;
     return localStorage.getItem(API_KEY_STORAGE_KEY) ?? '';
   } catch {
     return '';
   }
 }
 
-export function persistApiKey(apiKey: string, remember: boolean): void {
+export function persistApiKey(apiKey: string, publicPc: boolean): void {
   try {
-    if (remember && apiKey.trim()) {
-      localStorage.setItem(API_KEY_STORAGE_KEY, apiKey.trim());
-    } else {
-      localStorage.removeItem(API_KEY_STORAGE_KEY);
-    }
+    const trimmed = apiKey.trim();
+    localStorage.setItem(PUBLIC_PC_STORAGE, publicPc ? 'true' : 'false');
+    localStorage.removeItem(API_KEY_STORAGE_KEY);
+    sessionStorage.removeItem(API_KEY_STORAGE_KEY);
+    if (trimmed) (publicPc ? sessionStorage : localStorage).setItem(API_KEY_STORAGE_KEY, trimmed);
   } catch {
     // ignore storage errors
   }
@@ -212,12 +224,13 @@ export function saveTierNoticeState(acknowledged: boolean, isPaidTier: boolean):
 
 /**
  * 공용 교무실 PC 퇴근 전 1클릭 완전 흔적 파기(Zero-Trace Purge):
- * localStorage API 키/정책 + IndexedDB 임시저장본·배치 체크포인트를 모두 삭제합니다.
+ * 저장된 API 키/정책 + IndexedDB 임시저장본·배치 체크포인트를 모두 삭제합니다.
  * (교내 커스텀 금지어 사전은 옵션에 따라 보존 또는 함께 삭제)
  */
 export async function clearAllLocalTraces(options: { includeCustomRules?: boolean } = {}): Promise<void> {
   try {
     localStorage.removeItem(API_KEY_STORAGE_KEY);
+    sessionStorage.removeItem(API_KEY_STORAGE_KEY);
     localStorage.removeItem(TIER_ACK_STORAGE_KEY);
     localStorage.removeItem(PAID_TIER_FLAG_KEY);
   } catch {
