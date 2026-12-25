@@ -47,6 +47,7 @@ import {
   listCustomForbiddenTerms,
   listSavedWorkspaces,
   loadDraftAutoSave,
+  loadPublicPcMode,
   loadStoredApiKey,
   loadTierNoticeState,
   persistApiKey,
@@ -191,7 +192,7 @@ export function App() {
   // 오프라인 1차 감사 단독 모드 기본 활성화
   const [offlineOnly, setOfflineOnly] = useState(true);
   const [apiKey, setApiKey] = useState(() => loadStoredApiKey());
-  const [rememberApiKey, setRememberApiKey] = useState(() => Boolean(loadStoredApiKey()));
+  const [publicPc, setPublicPc] = useState(loadPublicPcMode);
   const [isPaidTier, setIsPaidTier] = useState(() => loadTierNoticeState().isPaidTier);
 
   const [customTerms, setCustomTerms] = useState<CustomForbiddenTerm[]>([]);
@@ -327,12 +328,12 @@ export function App() {
 
   const handleApiKeyChange = (nextKey: string) => {
     setApiKey(nextKey);
-    persistApiKey(nextKey, rememberApiKey);
+    persistApiKey(nextKey, publicPc);
   };
 
-  const handleToggleRememberKey = (remember: boolean) => {
-    setRememberApiKey(remember);
-    persistApiKey(apiKey, remember);
+  const handleTogglePublicPc = (nextPublicPc: boolean) => {
+    setPublicPc(nextPublicPc);
+    persistApiKey(apiKey, nextPublicPc);
   };
 
   const handleTogglePaidTier = (paid: boolean) => {
@@ -990,7 +991,6 @@ export function App() {
     await clearAllLocalTraces({ includeCustomRules: false });
     await aiQueue.resetAiState();
     setApiKey('');
-    setRememberApiKey(false);
     setRecords([]);
     setRosterMap({});
     setSourceLabel('');
@@ -1076,8 +1076,8 @@ export function App() {
           onToggleOfflineOnly={setOfflineOnly}
           apiKey={apiKey}
           onChangeApiKey={handleApiKeyChange}
-          rememberApiKey={rememberApiKey}
-          onToggleRememberApiKey={handleToggleRememberKey}
+          publicPc={publicPc}
+          onTogglePublicPc={handleTogglePublicPc}
           isPaidTier={isPaidTier}
           onTogglePaidTier={handleTogglePaidTier}
           customTermCount={customTerms.length}

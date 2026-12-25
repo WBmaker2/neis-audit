@@ -20,8 +20,8 @@ interface PrivacyNoticeBannerProps {
   onToggleOfflineOnly: (offline: boolean) => void;
   apiKey: string;
   onChangeApiKey: (key: string) => void;
-  rememberApiKey: boolean;
-  onToggleRememberApiKey: (remember: boolean) => void;
+  publicPc: boolean;
+  onTogglePublicPc: (publicPc: boolean) => void;
   isPaidTier: boolean;
   onTogglePaidTier: (paid: boolean) => void;
   customTermCount: number;
@@ -47,8 +47,8 @@ export function PrivacyNoticeBanner({
   onToggleOfflineOnly,
   apiKey,
   onChangeApiKey,
-  rememberApiKey,
-  onToggleRememberApiKey,
+  publicPc,
+  onTogglePublicPc,
   isPaidTier,
   onTogglePaidTier,
   customTermCount,
@@ -226,11 +226,11 @@ export function PrivacyNoticeBanner({
               <label className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer select-none">
                 <input
                   type="checkbox"
-                  checked={rememberApiKey}
-                  onChange={(e) => onToggleRememberApiKey(e.target.checked)}
+                  checked={publicPc}
+                  onChange={(e) => onTogglePublicPc(e.target.checked)}
                   className="rounded border-[#CBD5E1] accent-[#1E3A5F]"
                 />
-                이 브라우저에 키 저장
+                공용 PC (창을 닫으면 API 키 자동 삭제)
               </label>
             </div>
 
