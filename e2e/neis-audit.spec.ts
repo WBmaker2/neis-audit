@@ -47,7 +47,7 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
 
     // 스크린샷 1: v4.0 업그레이드 라이트 메인 2-Pane 워크스페이스
     await page.screenshot({
-      path: '/Users/kimhongnyeon/.gemini/antigravity/brain/a0411fff-cda4-44fb-9696-b99777cfc3f1/screenshot_workspace_v4_light.png',
+      path: 'test-results/screenshot_workspace_v4_light.png',
       fullPage: false,
     });
 
@@ -56,7 +56,7 @@ test.describe('NeisAudit v2.0 E2E — 오프라인 1차 감사, 예외 승인, �
     await expect(page.locator('html')).toHaveClass(/theme-dark/);
     await page.waitForTimeout(260);
     await page.screenshot({
-      path: '/Users/kimhongnyeon/.gemini/antigravity/brain/a0411fff-cda4-44fb-9696-b99777cfc3f1/screenshot_workspace_v4_dark.png',
+      path: 'test-results/screenshot_workspace_v4_dark.png',
       fullPage: false,
     });
     await page.getByRole('button', { name: '라이트 테마로 전환' }).click();
